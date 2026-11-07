@@ -1,5 +1,7 @@
 configure_file("${PROJECT_SOURCE_DIR}/models/graph.pb" graph.pb COPYONLY)
 
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/empty_graph.pb" CONTENT "")
+
 add_executable(base.t test.cpp)
 target_include_directories(base.t PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/doctest"

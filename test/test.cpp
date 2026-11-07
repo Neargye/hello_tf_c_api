@@ -390,6 +390,22 @@ TEST_CASE("Public helpers reject invalid arguments") {
   CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
 }
 
+TEST_CASE("LoadGraph distinguishes file errors and can reuse the status for a valid graph") {
+  auto status = TF_NewStatus();
+  SCOPE_EXIT{ TF_DeleteStatus(status); };
+
+  CHECK(tf_utils::LoadGraph("empty_graph.pb", status) == nullptr);
+  CHECK(TF_GetCode(status) == TF_DATA_LOSS);
+  CHECK(tf_utils::LoadGraph(".", status) == nullptr);
+  CHECK(TF_GetCode(status) == TF_FAILED_PRECONDITION);
+
+  auto graph = tf_utils::LoadGraph("graph.pb", status);
+  SCOPE_EXIT{ tf_utils::DeleteGraph(graph); };
+  REQUIRE(graph != nullptr);
+  CHECK(TF_GetCode(status) == TF_OK);
+  CHECK(TF_GraphOperationByName(graph, "input_4") != nullptr);
+}
+
 TEST_CASE("RestoreCheckpoint validates session graph and operation names") {
   auto status = TF_NewStatus();
   SCOPE_EXIT{ TF_DeleteStatus(status); };

@@ -22,16 +22,16 @@
 
 #include "tf_utils.hpp"
 #include <scope_guard.hpp>
-#include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cmath>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <new>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -39,10 +39,6 @@
 namespace tf_utils {
 
 namespace {
-
-static void DeallocateBuffer(void* data, size_t) {
-  std::free(data);
-}
 
 struct StringTensorDeallocatorArg {
   std::size_t size;
@@ -187,26 +183,6 @@ static void AppendProtobufMessageField(std::uint32_t field_number, const std::ve
   output.insert(output.end(), message.begin(), message.end());
 }
 
-static bool FileSizeForBuffer(const char* file, std::size_t& size) {
-  if (file == nullptr) {
-    return false;
-  }
-
-  std::error_code error;
-  const auto file_size = std::filesystem::file_size(file, error);
-  if (error || file_size == 0) {
-    return false;
-  }
-  constexpr auto max_buffer_size = static_cast<std::uintmax_t>(std::numeric_limits<std::size_t>::max());
-  constexpr auto max_stream_size = static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max());
-  if (file_size > max_buffer_size || file_size > max_stream_size) {
-    return false;
-  }
-
-  size = static_cast<std::size_t>(file_size);
-  return true;
-}
-
 static void CleanupSessionAfterCloseFailure(TF_Session* session) {
   auto cleanup_status = TF_NewStatus();
   if (cleanup_status == nullptr) {
@@ -265,39 +241,56 @@ TF_Tensor* CreateStringTensorImpl(const std::int64_t* dims, std::size_t num_dims
                       &DeallocateStringTensor, deallocator_arg.release());
 }
 
-static TF_Buffer* ReadBufferFromFile(const char* file) {
-  std::size_t file_size = 0;
-  if (!FileSizeForBuffer(file, file_size)) {
+static std::unique_ptr<char[]> ReadGraphFile(const char* path, std::size_t& byte_count, TF_Status* status) {
+  std::error_code error;
+  const auto info = std::filesystem::status(path, error);
+  if (!std::filesystem::is_regular_file(info)) {
+    if (info.type() == std::filesystem::file_type::not_found) {
+      TF_SetStatus(status, TF_NOT_FOUND, "Graph file not found.");
+    } else if (error) {
+      TF_SetStatus(status, error == std::errc::permission_denied ? TF_PERMISSION_DENIED : TF_UNKNOWN, error.message().c_str());
+    } else {
+      TF_SetStatus(status, TF_FAILED_PRECONDITION, "Graph path must name a regular file.");
+    }
     return nullptr;
   }
 
-  auto data = static_cast<char*>(std::malloc(file_size));
-  if (data == nullptr) {
+  // Measure and read through the same open file, even if the path is replaced.
+  errno = 0;
+  std::ifstream input(path, std::ios::binary | std::ios::ate);
+  if (!input) {
+    const int open_error = errno;
+    if (open_error != 0) {
+      TF_SetStatusFromIOError(status, open_error, path);
+    } else {
+      TF_SetStatus(status, TF_UNKNOWN, "Failed to open or seek in graph file.");
+    }
     return nullptr;
   }
 
-  std::ifstream f(file, std::ios::binary);
-  if (!f.is_open()) {
-    std::free(data);
+  const std::streamoff length = input.tellg();
+  if (length <= 0) {
+    TF_SetStatus(status, TF_DATA_LOSS, length == 0 ? "Graph file is empty." : "Cannot determine graph file size.");
+    return nullptr;
+  }
+  const auto size = static_cast<std::uintmax_t>(length);
+  if (size > (std::numeric_limits<std::size_t>::max)() || size > static_cast<std::uintmax_t>((std::numeric_limits<std::streamsize>::max)())) {
+    TF_SetStatus(status, TF_RESOURCE_EXHAUSTED, "Graph file is too large to read.");
     return nullptr;
   }
 
-  if (!f.read(data, static_cast<std::streamsize>(file_size))) {
-    std::free(data);
+  std::unique_ptr<char[]> data(new (std::nothrow) char[static_cast<std::size_t>(size)]);
+  if (!data) {
+    TF_SetStatus(status, TF_RESOURCE_EXHAUSTED, "Failed to allocate graph file buffer.");
+    return nullptr;
+  }
+  if (!input.seekg(0) || !input.read(data.get(), static_cast<std::streamsize>(size))) {
+    TF_SetStatus(status, TF_DATA_LOSS, "Failed to read complete graph file.");
     return nullptr;
   }
 
-  auto buf = TF_NewBuffer();
-  if (buf == nullptr) {
-    std::free(data);
-    return nullptr;
-  }
-
-  buf->data = data;
-  buf->length = file_size;
-  buf->data_deallocator = DeallocateBuffer;
-
-  return buf;
+  byte_count = static_cast<std::size_t>(size);
+  return data;
 }
 
 TF_Tensor* ScalarStringTensor(const char* str) {
@@ -385,12 +378,6 @@ TF_Graph* LoadGraph(const char* graph_path, TF_Status* status) {
     return nullptr;
   }
 
-  auto buffer = ReadBufferFromFile(graph_path);
-  if (buffer == nullptr) {
-    SetStatus(status, TF_NOT_FOUND, "Failed to read graph file.");
-    return nullptr;
-  }
-
   MAKE_SCOPE_EXIT(delete_status){ TF_DeleteStatus(status); };
   if (status == nullptr) {
     status = TF_NewStatus();
@@ -398,12 +385,18 @@ TF_Graph* LoadGraph(const char* graph_path, TF_Status* status) {
     delete_status.dismiss();
   }
 
+  std::size_t size = 0;
+  auto bytes = ReadGraphFile(graph_path, size, status);
+  if (!bytes) {
+    return nullptr;
+  }
+
   auto graph = TF_NewGraph();
   auto opts = TF_NewImportGraphDefOptions();
 
-  TF_GraphImportGraphDef(graph, buffer, opts, status);
+  const TF_Buffer buffer{bytes.get(), size, nullptr};
+  TF_GraphImportGraphDef(graph, &buffer, opts, status);
   TF_DeleteImportGraphDefOptions(opts);
-  TF_DeleteBuffer(buffer);
 
   if (TF_GetCode(status) != TF_OK) {
     DeleteGraph(graph);

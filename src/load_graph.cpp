@@ -32,91 +32,47 @@
 #include <tensorflow/c/c_api.h> // TensorFlow C API header.
 #include <scope_guard.hpp>
 #include <cstdint>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <memory>
+#include <new>
 #include <system_error>
 
-static void DeallocateBuffer(void* data, size_t) {
-  std::free(data);
-}
-
-static bool FileSizeForBuffer(const char* file, std::size_t& size) {
-  if (file == nullptr) {
-    return false;
-  }
-
-  std::error_code error;
-  const auto file_size = std::filesystem::file_size(file, error);
-  if (error || file_size == 0) {
-    return false;
-  }
-  constexpr auto max_buffer_size = static_cast<std::uintmax_t>(std::numeric_limits<std::size_t>::max());
-  constexpr auto max_stream_size = static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max());
-  if (file_size > max_buffer_size || file_size > max_stream_size) {
-    return false;
-  }
-
-  size = static_cast<std::size_t>(file_size);
-  return true;
-}
-
-static TF_Buffer* ReadBufferFromFile(const char* file) {
-  std::size_t file_size = 0;
-  if (!FileSizeForBuffer(file, file_size)) {
-    return nullptr;
-  }
-
-  auto data = static_cast<char*>(std::malloc(file_size));
-  if (data == nullptr) {
-    return nullptr;
-  }
-
-  std::ifstream f(file, std::ios::binary);
-  if (!f.is_open()) {
-    std::free(data);
-    return nullptr;
-  }
-
-  if (!f.read(data, static_cast<std::streamsize>(file_size))) {
-    std::free(data);
-    return nullptr;
-  }
-
-  auto buf = TF_NewBuffer();
-  if (buf == nullptr) {
-    std::free(data);
-    return nullptr;
-  }
-
-  buf->data = data;
-  buf->length = file_size;
-  buf->data_deallocator = DeallocateBuffer;
-
-  return buf;
-}
-
 int main() {
-  auto buffer = ReadBufferFromFile("graph.pb");
-  if (buffer == nullptr) {
+  std::error_code error;
+  if (!std::filesystem::is_regular_file("graph.pb", error)) {
+    std::cout << "Cannot open graph.pb as a regular file" << std::endl;
+    return 1;
+  }
+  std::ifstream file("graph.pb", std::ios::binary | std::ios::ate);
+  const std::streamoff length = file.tellg();
+  if (length <= 0 || static_cast<std::uintmax_t>(length) > (std::numeric_limits<std::size_t>::max)() ||
+      length > (std::numeric_limits<std::streamsize>::max)()) {
+    std::cout << "Cannot read graph.pb or its size is invalid" << std::endl;
+    return 1;
+  }
+  const auto size = static_cast<std::size_t>(length);
+  std::unique_ptr<char[]> bytes(new (std::nothrow) char[size]);
+  if (!bytes || !file.seekg(0) || !file.read(bytes.get(), static_cast<std::streamsize>(size))) {
     std::cout << "Failed to read graph.pb" << std::endl;
     return 1;
   }
 
-  auto graph = TF_NewGraph();
-  SCOPE_EXIT{ TF_DeleteGraph(graph); };
+  // Import borrows the bytes for the duration of the call.
+  const TF_Buffer buffer{bytes.get(), size, nullptr};
   auto status = TF_NewStatus();
   SCOPE_EXIT{ TF_DeleteStatus(status); };
+  auto graph = TF_NewGraph();
+  SCOPE_EXIT{ TF_DeleteGraph(graph); };
   auto opts = TF_NewImportGraphDefOptions();
 
-  TF_GraphImportGraphDef(graph, buffer, opts, status);
+  TF_GraphImportGraphDef(graph, &buffer, opts, status);
   TF_DeleteImportGraphDefOptions(opts);
-  TF_DeleteBuffer(buffer);
 
   if (TF_GetCode(status) != TF_OK) {
-    std::cout << "Failed to import GraphDef" << std::endl;
+    std::cout << "Failed to import GraphDef: " << TF_Message(status) << std::endl;
     return 2;
   }
 
