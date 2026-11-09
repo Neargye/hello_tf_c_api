@@ -545,6 +545,19 @@ TEST_CASE("CreateSessionOptions helpers create usable TensorFlow session options
   auto owned_status_options = tf_utils::CreateSessionOptions(0, 0);
   SCOPE_EXIT{ tf_utils::DeleteSessionOptions(owned_status_options); };
   REQUIRE(owned_status_options != nullptr);
+
+  // TF_SetConfig leaves status untouched on success, so a stale error must not leak through.
+  TF_SetStatus(status, TF_INVALID_ARGUMENT, "previous error");
+  auto reused_status_gpu_options = tf_utils::CreateSessionOptions(0.5, status);
+  SCOPE_EXIT{ tf_utils::DeleteSessionOptions(reused_status_gpu_options); };
+  CHECK(reused_status_gpu_options != nullptr);
+  CHECK(TF_GetCode(status) == TF_OK);
+
+  TF_SetStatus(status, TF_INVALID_ARGUMENT, "previous error");
+  auto reused_status_thread_options = tf_utils::CreateSessionOptions(2, 2, status);
+  SCOPE_EXIT{ tf_utils::DeleteSessionOptions(reused_status_thread_options); };
+  CHECK(reused_status_thread_options != nullptr);
+  CHECK(TF_GetCode(status) == TF_OK);
 }
 
 TEST_CASE("CreateSessionOptions rejects invalid gpu memory fractions") {

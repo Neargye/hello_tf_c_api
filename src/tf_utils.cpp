@@ -360,6 +360,8 @@ TF_SessionOptions* CreateConfiguredSessionOptions(const std::vector<std::uint8_t
     return nullptr;
   }
 
+  // TF_SetConfig may leave status untouched on success.
+  TF_SetStatus(status, TF_OK, "");
   TF_SetConfig(options, config.data(), config.size(), status);
 
   if (TF_GetCode(status) != TF_OK) {
