@@ -62,7 +62,10 @@ See [tf_utils.hpp](src/tf_utils.hpp) for declarations. Within this CMake project
 
 ```cmake
 target_link_libraries(your_target PRIVATE hello_tf_utils)
+target_stage_tensorflow_runtime(your_target)
 ```
+
+On Windows, the second line copies the required DLLs to the executable directory.
 
 For raw C API examples, use the project's `target_link_tensorflow(your_target)` function. There is no installable CMake package.
 

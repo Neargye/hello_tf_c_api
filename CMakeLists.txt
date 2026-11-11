@@ -278,38 +278,26 @@ else()
 endif()
 
 if(WIN32)
-    set(TENSORFLOW_RUNTIME_OUTPUT_DIRS
-        "${CMAKE_BINARY_DIR}"
-        "${CMAKE_BINARY_DIR}/test"
+    add_custom_target(tensorflow_runtime
+        COMMAND "${CMAKE_COMMAND}"
+            "-Druntime_dirs=$<TARGET_GENEX_EVAL:tensorflow_runtime,$<TARGET_PROPERTY:tensorflow_runtime,HELLO_TF_RUNTIME_DIRS>>"
+            "-Dlibrary_dir=$<TARGET_FILE_DIR:hello_tf_utils>"
+            "-Druntime_libraries=${TENSORFLOW_RUNTIME_LIBRARIES}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/copy_tensorflow_runtime.cmake"
+        VERBATIM
     )
-    get_property(hello_tf_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
-    if(hello_tf_multi_config)
-        list(TRANSFORM TENSORFLOW_RUNTIME_OUTPUT_DIRS APPEND "/$<CONFIG>")
-    endif()
-
-    set(TENSORFLOW_RUNTIME_COPY_COMMANDS)
-    foreach(tensorflow_runtime_output_dir ${TENSORFLOW_RUNTIME_OUTPUT_DIRS})
-        list(APPEND TENSORFLOW_RUNTIME_COPY_COMMANDS
-            COMMAND ${CMAKE_COMMAND} -E make_directory
-                "${tensorflow_runtime_output_dir}"
-        )
-        foreach(tensorflow_runtime_library ${TENSORFLOW_RUNTIME_LIBRARIES})
-            list(APPEND TENSORFLOW_RUNTIME_COPY_COMMANDS
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "${tensorflow_runtime_library}"
-                    "${tensorflow_runtime_output_dir}"
-            )
-        endforeach()
-    endforeach()
-
-    add_custom_target(tensorflow_runtime ${TENSORFLOW_RUNTIME_COPY_COMMANDS})
 endif()
+
+function(target_stage_tensorflow_runtime target)
+    if(WIN32)
+        set_property(TARGET tensorflow_runtime APPEND PROPERTY HELLO_TF_RUNTIME_DIRS "$<TARGET_FILE_DIR:${target}>")
+        add_dependencies(${target} tensorflow_runtime)
+    endif()
+endfunction()
 
 function(target_link_tensorflow target)
     target_link_libraries(${target} PRIVATE tensorflow)
-    if(WIN32)
-        add_dependencies(${target} tensorflow_runtime)
-    endif()
+    target_stage_tensorflow_runtime(${target})
 endfunction()
 
 function(target_include_scope_guard target)
@@ -341,6 +329,7 @@ function(add_tf_utils_example target)
     add_executable(${target} ${ARGN})
     target_include_scope_guard(${target})
     target_link_libraries(${target} PRIVATE hello_tf_utils)
+    target_stage_tensorflow_runtime(${target})
 endfunction()
 
 if(HELLO_TF_BUILD_EXAMPLES)

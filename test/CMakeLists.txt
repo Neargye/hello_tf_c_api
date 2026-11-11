@@ -13,6 +13,7 @@ target_compile_definitions(base.t PRIVATE
 )
 add_test(NAME base.t COMMAND base.t)
 target_link_libraries(base.t PRIVATE hello_tf_utils)
+target_stage_tensorflow_runtime(base.t)
 
 if(TARGET hello_tf)
   add_test(NAME hello_tf.t COMMAND hello_tf)
