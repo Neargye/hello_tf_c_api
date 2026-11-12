@@ -43,7 +43,7 @@ Pass these options to `cmake -S . -B build`:
 
 - `-DHELLO_TF_BUILD_EXAMPLES=OFF`: skip example executables.
 - `-DBUILD_TESTING=OFF`: skip tests.
-- `-DTENSORFLOW_ROOT=/path/to/tensorflow -DHELLO_TF_FETCH_TENSORFLOW=OFF`: use an existing wheel extraction. Headers must be under `<root>/python/tensorflow/include`, with native libraries under `<root>/python/tensorflow` or its `python` subdirectory. CMake does not overwrite an external root.
+- `-DTENSORFLOW_ROOT=/path/to/tensorflow -DHELLO_TF_FETCH_TENSORFLOW=OFF`: use an existing wheel extraction. Headers must be under `<root>/python/tensorflow/include`, with native libraries under `<root>/python/tensorflow` or its `python` subdirectory. On Windows, set `Python3_EXECUTABLE` to a matching interpreter if the wheel requires a versioned Python DLL. CMake does not overwrite an external root.
 
 OpenCV is optional. CMake builds and tests the OpenCV example when it finds the library.
 

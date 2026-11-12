@@ -34,10 +34,17 @@ jobs:
         key: ${{ runner.os }}-${{ runner.arch }}-python-3.12-tensorflow-2.21.0
 
     - name: Configure
-      run: cmake -S . -B build -A x64
+      run: |
+        python -m venv build/venv
+        cmake -S . -B build -A x64 "-DPython3_EXECUTABLE=$PWD/build/venv/Scripts/python.exe"
 
     - name: Build
       run: cmake --build build --parallel $env:NUMBER_OF_PROCESSORS --config ${{ matrix.config }}
+
+    - name: Verify staged runtime DLLs
+      run: |
+        $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+        & "./build/${{ matrix.config }}/hello_tf.exe"
 
     - name: Test
       run: ctest --test-dir build --output-on-failure -C ${{ matrix.config }}

@@ -111,8 +111,6 @@ function(hello_tf_find_tensorflow_libraries)
     unset(TENSORFLOW_RUNTIME_LIBRARY CACHE)
     unset(TENSORFLOW_FRAMEWORK_RUNTIME_LIBRARY)
     unset(TENSORFLOW_FRAMEWORK_RUNTIME_LIBRARY CACHE)
-    unset(PYTHON_RUNTIME_LIBRARY)
-    unset(PYTHON_RUNTIME_LIBRARY CACHE)
 
     if(WIN32)
         find_library(TENSORFLOW_LIBRARY
@@ -140,19 +138,6 @@ function(hello_tf_find_tensorflow_libraries)
         find_file(TENSORFLOW_FRAMEWORK_RUNTIME_LIBRARY
             NAMES tensorflow_framework.dll tensorflow_framework.2.dll
             PATHS ${TENSORFLOW_LIBRARY_DIRS}
-            NO_DEFAULT_PATH
-        )
-        get_filename_component(TENSORFLOW_PYTHON_DIR "${TENSORFLOW_PYTHON_EXECUTABLE}" DIRECTORY)
-        set(PYTHON_RUNTIME_LIBRARY_NAMES
-            "python${Python3_VERSION_MAJOR}${Python3_VERSION_MINOR}.dll"
-            python312.dll
-            python311.dll
-            python310.dll
-        )
-        list(REMOVE_DUPLICATES PYTHON_RUNTIME_LIBRARY_NAMES)
-        find_file(PYTHON_RUNTIME_LIBRARY
-            NAMES ${PYTHON_RUNTIME_LIBRARY_NAMES}
-            PATHS "${TENSORFLOW_PYTHON_DIR}"
             NO_DEFAULT_PATH
         )
     elseif(APPLE)
@@ -197,7 +182,6 @@ function(hello_tf_find_tensorflow_libraries)
     set(TENSORFLOW_FRAMEWORK_LIBRARY "${TENSORFLOW_FRAMEWORK_LIBRARY}" PARENT_SCOPE)
     set(TENSORFLOW_RUNTIME_LIBRARY "${TENSORFLOW_RUNTIME_LIBRARY}" PARENT_SCOPE)
     set(TENSORFLOW_FRAMEWORK_RUNTIME_LIBRARY "${TENSORFLOW_FRAMEWORK_RUNTIME_LIBRARY}" PARENT_SCOPE)
-    set(PYTHON_RUNTIME_LIBRARY "${PYTHON_RUNTIME_LIBRARY}" PARENT_SCOPE)
 endfunction()
 
 function(hello_tf_tensorflow_libraries_complete result)
@@ -267,9 +251,25 @@ if(WIN32)
     if(TENSORFLOW_FRAMEWORK_RUNTIME_LIBRARY)
         list(APPEND TENSORFLOW_RUNTIME_LIBRARIES "${TENSORFLOW_FRAMEWORK_RUNTIME_LIBRARY}")
     endif()
-    if(PYTHON_RUNTIME_LIBRARY)
-        list(APPEND TENSORFLOW_RUNTIME_LIBRARIES "${PYTHON_RUNTIME_LIBRARY}")
-    endif()
+
+    # A venv keeps python.exe in Scripts and the runtime DLL in its base installation.
+    get_filename_component(python_executable_dir "${Python3_EXECUTABLE}" DIRECTORY)
+    execute_process(
+        COMMAND "${Python3_EXECUTABLE}" -c "import sys; print(sys.base_prefix)"
+        OUTPUT_VARIABLE python_base_dir OUTPUT_STRIP_TRAILING_WHITESPACE
+        COMMAND_ERROR_IS_FATAL ANY
+    )
+    file(TO_CMAKE_PATH "${python_base_dir}" python_base_dir)
+    execute_process(
+        COMMAND "${CMAKE_COMMAND}"
+            "-Druntime_libraries=${TENSORFLOW_RUNTIME_LIBRARIES}"
+            "-Dpython_dirs=${python_executable_dir};${python_base_dir}"
+            "-DCMAKE_OBJDUMP=${CMAKE_OBJDUMP}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/find_tensorflow_python_runtime.cmake"
+        OUTPUT_VARIABLE python_runtime_dlls OUTPUT_STRIP_TRAILING_WHITESPACE
+        COMMAND_ERROR_IS_FATAL ANY
+    )
+    list(APPEND TENSORFLOW_RUNTIME_LIBRARIES ${python_runtime_dlls})
 else()
     set_target_properties(tensorflow PROPERTIES IMPORTED_LOCATION "${TENSORFLOW_LIBRARY}")
     if(TENSORFLOW_FRAMEWORK_LIBRARY AND NOT TENSORFLOW_FRAMEWORK_LIBRARY STREQUAL TENSORFLOW_LIBRARY)
