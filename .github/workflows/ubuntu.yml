@@ -54,7 +54,8 @@ jobs:
         tensorflow_version=$(sed -n 's/^TENSORFLOW_VERSION:STRING=//p' build/CMakeCache.txt)
         python -m venv build/model-env
         build/model-env/bin/python -m pip install "tensorflow==${tensorflow_version}"
-        build/model-env/bin/python tools/create_example_graph.py --output build/generated-model/graph.pb
+        build/model-env/bin/python tools/create_example_graph.py
+        git diff --exit-code -- models/graph.pb
         cd build/generated-model
         timeout 120 ../repeated_inference | tee output.txt
         ../model-env/bin/python - <<'PY'

@@ -16,10 +16,10 @@ Tensor names include an output index, such as `input_4:0`. Pass only `input_4` t
 With TensorFlow installed in your Python environment, run from the repository root:
 
 ```sh
-python tools/create_example_graph.py --output build/generated-model/graph.pb
+python tools/create_example_graph.py
 ```
 
-This creates a replacement graph with the same input/output interface. It returns the input mean multiplied by 1, 2, 3, and 4; it does **not** reproduce the bundled model's values. The command above leaves `models/graph.pb` unchanged.
+This creates a replacement graph with the same input/output interface. It returns the input mean multiplied by 1, 2, 3, and 4; it does **not** reproduce the bundled model's values. The default output is `build/generated-model/graph.pb`. Pass `--output PATH` to choose another destination.
 
 To try it, run the built example from `build/generated-model`: `../Release/repeated_inference.exe` on Windows or `../repeated_inference` on Linux/macOS.
 

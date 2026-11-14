@@ -63,8 +63,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path(__file__).resolve().parents[1] / "models" / "graph.pb",
-        help="Output GraphDef path. Defaults to models/graph.pb.",
+        default=Path(__file__).resolve().parents[1] / "build" / "generated-model" / "graph.pb",
+        help="Output GraphDef path. Defaults to build/generated-model/graph.pb.",
     )
     return parser.parse_args()
 
