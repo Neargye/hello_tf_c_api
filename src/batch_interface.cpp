@@ -91,7 +91,7 @@ int main() {
   if (code == TF_OK) {
     auto data = tf_utils::GetTensorsData<float>(output_tensors);
     const auto& result = data[0];
-    if (result.size() < 8) {
+    if (result.size() != 8) {
       std::cout << "Unexpected output tensor data" << std::endl;
       return 6;
     }
