@@ -23,9 +23,11 @@
 #include "tf_utils.hpp"
 #include <scope_guard.hpp>
 #include <opencv2/core.hpp>
+#include <opencv2/core/utility.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <cmath>
+#include <cstdio>
 #include <cstdint>
 #include <iostream>
 #include <string>
@@ -86,8 +88,14 @@ std::vector<float> FlattenFloatImage(const cv::Mat& image) {
 } // namespace
 
 int main(int argc, char** argv) {
-  const std::string image_path = argc > 1 ? argv[1] : "opencv_image_file_example.png";
-  if (argc <= 1 && !WriteSampleImage(image_path)) {
+  const bool use_sample = argc <= 1;
+  const std::string image_path = use_sample ? cv::tempfile(".png") : argv[1];
+  SCOPE_EXIT{
+    if (use_sample && !image_path.empty()) {
+      std::remove(image_path.c_str());
+    }
+  };
+  if (use_sample && (image_path.empty() || !WriteSampleImage(image_path))) {
     std::cout << "Failed to write sample image file" << std::endl;
     return 1;
   }
@@ -165,6 +173,11 @@ int main(int argc, char** argv) {
       std::cout << "Unexpected output image value for element: " << i << std::endl;
       return 9;
     }
+  }
+
+  if (use_sample && (!AlmostEqual(result[0], 1.0f) || !AlmostEqual(result[1], 127.0f / 255.0f) || !AlmostEqual(result[2], 0.0f))) {
+    std::cout << "Unexpected RGB channels for the first sample pixel" << std::endl;
+    return 10;
   }
 
   std::cout << "Read image file: " << image_path << std::endl;
