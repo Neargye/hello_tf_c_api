@@ -92,27 +92,27 @@ TF_Operation* AddNoOp(TF_Graph* graph, const char* name, TF_Status* status) {
   return TF_FinishOperation(desc, status);
 }
 
-TF_Operation* AddVariable(TF_Graph* graph, const char* name, TF_Status* status) {
+TF_Operation* AddStringVariable(TF_Graph* graph, const char* name, TF_Status* status) {
   auto desc = TF_NewOperation(graph, "VarHandleOp", name);
-  TF_SetAttrType(desc, "dtype", TF_FLOAT);
+  TF_SetAttrType(desc, "dtype", TF_STRING);
   TF_SetAttrShape(desc, "shape", nullptr, 0);
 
   return TF_FinishOperation(desc, status);
 }
 
-TF_Operation* AddAssign(TF_Graph* graph, const char* name, TF_Output variable, TF_Output value, TF_Status* status) {
+TF_Operation* AddStringAssign(TF_Graph* graph, const char* name, TF_Output variable, TF_Output value, TF_Status* status) {
   auto desc = TF_NewOperation(graph, "AssignVariableOp", name);
   TF_AddInput(desc, variable);
   TF_AddInput(desc, value);
-  TF_SetAttrType(desc, "dtype", TF_FLOAT);
+  TF_SetAttrType(desc, "dtype", TF_STRING);
 
   return TF_FinishOperation(desc, status);
 }
 
-TF_Operation* AddReadVariable(TF_Graph* graph, const char* name, TF_Output variable, TF_Status* status) {
+TF_Operation* AddReadStringVariable(TF_Graph* graph, const char* name, TF_Output variable, TF_Status* status) {
   auto desc = TF_NewOperation(graph, "ReadVariableOp", name);
   TF_AddInput(desc, variable);
-  TF_SetAttrType(desc, "dtype", TF_FLOAT);
+  TF_SetAttrType(desc, "dtype", TF_STRING);
 
   return TF_FinishOperation(desc, status);
 }
@@ -445,19 +445,15 @@ TEST_CASE("RestoreCheckpoint runs restore target in caller-owned session") {
   REQUIRE(TF_GetCode(status) == TF_OK);
   REQUIRE(checkpoint_input != nullptr);
 
-  auto variable = AddVariable(graph, "weight", status);
+  auto variable = AddStringVariable(graph, "restored_path", status);
   REQUIRE(TF_GetCode(status) == TF_OK);
   REQUIRE(variable != nullptr);
 
-  auto restored_value = AddFloatConst(graph, "restored_value", 7.0f, status);
-  REQUIRE(TF_GetCode(status) == TF_OK);
-  REQUIRE(restored_value != nullptr);
-
-  auto restore_target = AddAssign(graph, "custom_restore", TF_Output{variable, 0}, TF_Output{restored_value, 0}, status);
+  auto restore_target = AddStringAssign(graph, "custom_restore", TF_Output{variable, 0}, TF_Output{checkpoint_input, 0}, status);
   REQUIRE(TF_GetCode(status) == TF_OK);
   REQUIRE(restore_target != nullptr);
 
-  auto read = AddReadVariable(graph, "read_weight", TF_Output{variable, 0}, status);
+  auto read = AddReadStringVariable(graph, "read_path", TF_Output{variable, 0}, status);
   REQUIRE(TF_GetCode(status) == TF_OK);
   REQUIRE(read != nullptr);
 
@@ -466,7 +462,8 @@ TEST_CASE("RestoreCheckpoint runs restore target in caller-owned session") {
   REQUIRE(TF_GetCode(status) == TF_OK);
   REQUIRE(session != nullptr);
 
-  CHECK(tf_utils::RestoreCheckpoint(session, graph, "checkpoint-prefix", "checkpoint_path", "custom_restore", status) == TF_OK);
+  constexpr char prefix[] = "checkpoints/model-42";
+  CHECK(tf_utils::RestoreCheckpoint(session, graph, prefix, "checkpoint_path", "custom_restore", status) == TF_OK);
   REQUIRE(TF_GetCode(status) == TF_OK);
 
   const std::vector<TF_Output> inputs = {};
@@ -478,7 +475,7 @@ TEST_CASE("RestoreCheckpoint runs restore target in caller-owned session") {
   CHECK(tf_utils::RunSession(session, inputs, input_tensors, outputs, output_tensors, status) == TF_OK);
   REQUIRE(TF_GetCode(status) == TF_OK);
   REQUIRE(output_tensors[0] != nullptr);
-  CHECK(tf_utils::GetTensorData<float>(output_tensors[0]) == std::vector<float>{7.0f});
+  CHECK(tf_utils::GetStringTensorData(output_tensors[0]) == std::vector<std::string>{prefix});
 }
 
 TEST_CASE("RestoreCheckpoint preserves TensorFlow status on restore failure") {
