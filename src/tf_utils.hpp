@@ -148,6 +148,7 @@ TF_Code RestoreCheckpoint(TF_Session* session, TF_Graph* graph,
 
 TF_Code RestoreCheckpoint(TF_Session* session, TF_Graph* graph, const char* checkpoint_prefix, TF_Status* status = nullptr);
 
+// Pass operations from the session's graph.
 // All output tensor slots must be nullptr. The caller owns the returned tensors;
 // delete them and reset the slots to nullptr before reusing the output array.
 TF_Code RunSession(TF_Session* session,
@@ -215,6 +216,8 @@ void DeleteTensor(TF_Tensor* tensor);
 
 void DeleteTensors(const std::vector<TF_Tensor*>& tensors);
 
+// Writes to the existing buffer. Reuse it only after all readers have finished.
+// Outputs and graph state (such as an assigned variable) can retain the buffer after RunSession.
 bool SetTensorData(TF_Tensor* tensor, const void* data, std::size_t len);
 
 template <typename T>

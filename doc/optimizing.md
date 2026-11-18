@@ -2,7 +2,9 @@
 
 ## Reuse resources
 
-Load the graph and create the session once. Keep operation handles and reuse input tensors when their shapes stay the same; update their contents with `SetTensorData`.
+Load the graph and create the session once. Keep the operation handles. For stateless inference with a fixed input shape, reuse the input tensor with `SetTensorData` after consuming any outputs that share its buffer.
+
+`SetTensorData` writes in place. A graph can retain the input buffer after `RunSession` returns. For example, after `AssignVariableOp` stores an input, writing to that buffer can change the variable. Create a new input tensor for the next value when the graph retains the previous one.
 
 Keep input tensors alive during `RunSession`. The caller owns returned output tensors: delete each one after use and reset its slot to `nullptr` before the next call. `DeleteTensors` deletes the tensors but does not clear the pointers.
 
@@ -21,4 +23,4 @@ Use `CreateStringTensor` for `TF_STRING`; do not copy raw character bytes into s
 - Measure preprocessing separately, and include it when reporting request latency.
 - Compare batch sizes and thread counts using representative inputs. Larger batches and more threads are not always faster.
 
-`CreateSessionOptions(intra_threads, inter_threads)` controls TensorFlow thread counts. Pass the options when creating the session.
+For ordinary local CPU sessions, pass `CreateSessionOptions(intra_threads, inter_threads)` when creating the first session in the process. Subsequent sessions share the default thread pools. Use a fresh process for each thread-count comparison.
