@@ -72,6 +72,7 @@ int main() {
   SCOPE_EXIT{ tf_utils::DeleteSession(sess); };
 
   if (sess == nullptr || TF_GetCode(status) != TF_OK) {
+    std::cout << "Failed to create session: " << TF_Message(status) << std::endl;
     return 4;
   }
 
@@ -85,13 +86,17 @@ int main() {
   );
 
   if (TF_GetCode(status) != TF_OK) {
-    std::cout << "Failed to run session" << std::endl;
+    std::cout << "Failed to run session: " << TF_Message(status) << std::endl;
     return 5;
   }
 
-  const auto data = tf_utils::GetTensorData<float>(output_tensor);
+  std::vector<float> data;
+  if (tf_utils::GetTensorData(output_tensor, data, status) != TF_OK) {
+    std::cout << "Failed to read output tensor: " << TF_Message(status) << std::endl;
+    return 9;
+  }
   if (data.size() != 4) {
-    std::cout << "Unexpected output tensor type or size" << std::endl;
+    std::cout << "Expected 4 output values, got " << data.size() << std::endl;
     return 9;
   }
 

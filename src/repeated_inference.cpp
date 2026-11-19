@@ -131,7 +131,7 @@ int main() {
       return 8;
     }
     if (last_result.size() != 4) {
-      std::cout << "Unexpected output tensor size" << std::endl;
+      std::cout << "Expected 4 output values, got " << last_result.size() << std::endl;
       return 8;
     }
 
@@ -141,7 +141,7 @@ int main() {
       return 9;
     }
     if (expected_result.size() != last_result.size()) {
-      std::cout << "Invalid reference output: " << TF_Message(status) << std::endl;
+      std::cout << "Expected " << last_result.size() << " reference output values, got " << expected_result.size() << std::endl;
       return 9;
     }
     for (std::size_t i = 0; i < last_result.size(); ++i) {

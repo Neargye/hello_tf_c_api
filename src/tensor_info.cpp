@@ -68,7 +68,6 @@ bool PrintOutputs(TF_Graph* graph, TF_Operation* op, TF_Status* status) {
 }
 
 bool PrintTensorInfo(TF_Graph* graph, const char* layer_name, TF_Status* status) {
-  std::cout << "Tensor: " << layer_name;
   auto op = TF_GraphOperationByName(graph, layer_name);
 
   if (op == nullptr) {
@@ -78,7 +77,7 @@ bool PrintTensorInfo(TF_Graph* graph, const char* layer_name, TF_Status* status)
 
   auto num_inputs = TF_OperationNumInputs(op);
   auto num_outputs = TF_OperationNumOutputs(op);
-  std::cout << " inputs: " << num_inputs << " outputs: " << num_outputs << std::endl;
+  std::cout << "Tensor: " << layer_name << " inputs: " << num_inputs << " outputs: " << num_outputs << std::endl;
 
   PrintInputs(op);
 
