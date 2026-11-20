@@ -64,10 +64,12 @@ bool RunReference(TF_Graph* graph, TF_Output input, TF_Output output,
 } // namespace
 
 int main() {
-  auto graph = tf_utils::LoadGraph("graph.pb");
+  auto status = TF_NewStatus();
+  SCOPE_EXIT{ TF_DeleteStatus(status); };
+  auto graph = tf_utils::LoadGraph("graph.pb", status);
   SCOPE_EXIT{ tf_utils::DeleteGraph(graph); };
   if (graph == nullptr) {
-    std::cout << "Failed to load graph" << std::endl;
+    std::cout << "Failed to load graph.pb: " << TF_Message(status) << std::endl;
     return 1;
   }
 
@@ -82,9 +84,6 @@ int main() {
     std::cout << "Failed to find output operation" << std::endl;
     return 3;
   }
-
-  auto status = TF_NewStatus();
-  SCOPE_EXIT{ TF_DeleteStatus(status); };
 
   auto session = tf_utils::CreateSession(graph, status);
   SCOPE_EXIT{ tf_utils::DeleteSession(session); };

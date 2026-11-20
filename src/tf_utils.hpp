@@ -131,13 +131,8 @@ TF_Graph* LoadGraph(const char* graph_path, TF_Status* status = nullptr);
 
 void DeleteGraph(TF_Graph* graph);
 
-TF_Session* CreateSession(TF_Graph* graph, TF_SessionOptions* options, TF_Status* status = nullptr);
-
-TF_Session* CreateSession(TF_Graph* graph, TF_Status* status = nullptr);
-
-inline TF_Session* CreateSession(TF_Graph* graph, std::nullptr_t) {
-  return CreateSession(graph, static_cast<TF_Status*>(nullptr));
-}
+// Options are borrowed for this call. Passing nullptr selects the TensorFlow defaults.
+TF_Session* CreateSession(TF_Graph* graph, TF_Status* status, const TF_SessionOptions* options = nullptr);
 
 TF_Code DeleteSession(TF_Session* session, TF_Status* status = nullptr);
 

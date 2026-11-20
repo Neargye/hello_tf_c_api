@@ -414,7 +414,7 @@ void DeleteGraph(TF_Graph* graph) {
   }
 }
 
-TF_Session* CreateSession(TF_Graph* graph, TF_SessionOptions* options, TF_Status* status) {
+TF_Session* CreateSession(TF_Graph* graph, TF_Status* status, const TF_SessionOptions* options) {
   if (graph == nullptr) {
     SetStatus(status, TF_INVALID_ARGUMENT, "Graph must not be null.");
     return nullptr;
@@ -427,24 +427,16 @@ TF_Session* CreateSession(TF_Graph* graph, TF_SessionOptions* options, TF_Status
     delete_status.dismiss();
   }
 
-  MAKE_SCOPE_EXIT(delete_options){ DeleteSessionOptions(options); };
-  if (options == nullptr) {
-    options = TF_NewSessionOptions();
-  } else {
-    delete_options.dismiss();
-  }
+  auto* default_options = options == nullptr ? TF_NewSessionOptions() : nullptr;
+  SCOPE_EXIT{ DeleteSessionOptions(default_options); };
 
-  auto session = TF_NewSession(graph, options, status);
+  auto session = TF_NewSession(graph, options != nullptr ? options : default_options, status);
   if (TF_GetCode(status) != TF_OK) {
     DeleteSession(session);
     return nullptr;
   }
 
   return session;
-}
-
-TF_Session* CreateSession(TF_Graph* graph, TF_Status* status) {
-  return CreateSession(graph, nullptr, status);
 }
 
 TF_Code DeleteSession(TF_Session* session, TF_Status* status) {

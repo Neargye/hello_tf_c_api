@@ -27,10 +27,12 @@
 #include <vector>
 
 int main() {
-  auto graph = tf_utils::LoadGraph("graph.pb");
+  auto status = TF_NewStatus();
+  SCOPE_EXIT{ TF_DeleteStatus(status); };
+  auto graph = tf_utils::LoadGraph("graph.pb", status);
   SCOPE_EXIT{ tf_utils::DeleteGraph(graph); };
   if (graph == nullptr) {
-    std::cout << "Failed to load graph" << std::endl;
+    std::cout << "Failed to load graph.pb: " << TF_Message(status) << std::endl;
     return 1;
   }
 
@@ -66,8 +68,6 @@ int main() {
   TF_Tensor* output_tensor = nullptr;
   SCOPE_EXIT{ tf_utils::DeleteTensor(output_tensor); };
 
-  auto status = TF_NewStatus();
-  SCOPE_EXIT{ TF_DeleteStatus(status); };
   auto sess = tf_utils::CreateSession(graph, status);
   SCOPE_EXIT{ tf_utils::DeleteSession(sess); };
 

@@ -27,10 +27,12 @@
 #include <vector>
 
 int main() {
-  auto graph = tf_utils::LoadGraph("graph.pb");
+  auto status = TF_NewStatus();
+  SCOPE_EXIT{ TF_DeleteStatus(status); };
+  auto graph = tf_utils::LoadGraph("graph.pb", status);
   SCOPE_EXIT{ tf_utils::DeleteGraph(graph); };
   if (graph == nullptr) {
-    std::cout << "Failed to load graph" << std::endl;
+    std::cout << "Failed to load graph.pb: " << TF_Message(status) << std::endl;
     return 1;
   }
 
@@ -65,14 +67,14 @@ int main() {
   std::vector<TF_Tensor*> output_tensors = {nullptr};
   SCOPE_EXIT{ tf_utils::DeleteTensors(output_tensors); };
 
-  auto session = tf_utils::CreateSession(graph);
+  auto session = tf_utils::CreateSession(graph, status);
   SCOPE_EXIT{ tf_utils::DeleteSession(session); };
   if (session == nullptr) {
-    std::cout << "Failed to create session" << std::endl;
+    std::cout << "Failed to create session: " << TF_Message(status) << std::endl;
     return 2;
   }
 
-  auto code = tf_utils::RunSession(session, input_ops, input_tensors, out_ops, output_tensors);
+  auto code = tf_utils::RunSession(session, input_ops, input_tensors, out_ops, output_tensors, status);
 
   if (code == TF_OK) {
     auto result = tf_utils::GetTensorData<float>(output_tensors[0]);
@@ -82,7 +84,7 @@ int main() {
     }
     std::cout << "Output values: " << result[0] << ", " << result[1] << ", " << result[2] << ", " << result[3] << std::endl;
   } else {
-    std::cout << "Failed to run session. TF_Code: " << code << std::endl;
+    std::cout << "Failed to run session: " << TF_Message(status) << std::endl;
     return code;
   }
 

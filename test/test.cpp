@@ -514,7 +514,7 @@ TEST_CASE("CreateSessionOptions helpers create usable TensorFlow session options
   REQUIRE(gpu_options != nullptr);
   REQUIRE(TF_GetCode(status) == TF_OK);
 
-  auto gpu_session = tf_utils::CreateSession(graph, gpu_options, status);
+  auto gpu_session = tf_utils::CreateSession(graph, status, gpu_options);
   SCOPE_EXIT{ tf_utils::DeleteSession(gpu_session); };
   REQUIRE(gpu_session != nullptr);
   CHECK(TF_GetCode(status) == TF_OK);
@@ -529,12 +529,12 @@ TEST_CASE("CreateSessionOptions helpers create usable TensorFlow session options
   REQUIRE(high_thread_options != nullptr);
   REQUIRE(TF_GetCode(status) == TF_OK);
 
-  auto thread_session = tf_utils::CreateSession(graph, thread_options, status);
+  auto thread_session = tf_utils::CreateSession(graph, status, thread_options);
   SCOPE_EXIT{ tf_utils::DeleteSession(thread_session); };
   REQUIRE(thread_session != nullptr);
   CHECK(TF_GetCode(status) == TF_OK);
 
-  auto high_thread_session = tf_utils::CreateSession(graph, high_thread_options, status);
+  auto high_thread_session = tf_utils::CreateSession(graph, status, high_thread_options);
   SCOPE_EXIT{ tf_utils::DeleteSession(high_thread_session); };
   REQUIRE(high_thread_session != nullptr);
   CHECK(TF_GetCode(status) == TF_OK);
