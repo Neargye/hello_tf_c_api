@@ -194,10 +194,6 @@ TF_Tensor* CreateStringTensor(const std::vector<std::int64_t>& dims, const std::
 
 TF_Tensor* CreateStringTensor(const std::vector<std::int64_t>& dims, const std::vector<std::string>& strings);
 
-std::string GetStringTensorElement(const TF_Tensor* tensor, std::size_t index);
-
-std::vector<std::string> GetStringTensorData(const TF_Tensor* tensor);
-
 // Checked readers return TF_OK for valid empty values and leave result unchanged on error.
 TF_Code GetStringTensorElement(const TF_Tensor* tensor, std::size_t index, std::string& result, TF_Status* status = nullptr);
 
@@ -247,30 +243,8 @@ TF_Code GetTensorData(const TF_Tensor* tensor, std::vector<T>& result, TF_Status
   return TF_OK;
 }
 
-template <typename T>
-std::vector<T> GetTensorData(const TF_Tensor* tensor) {
-  std::vector<T> result;
-  GetTensorData(tensor, result);
-  return result;
-}
-
-template <typename T>
-std::vector<std::vector<T>> GetTensorsData(const std::vector<TF_Tensor*>& tensors) {
-  std::vector<std::vector<T>> data;
-  data.reserve(tensors.size());
-  for (auto t : tensors) {
-    data.push_back(GetTensorData<T>(t));
-  }
-
-  return data;
-}
-
-std::vector<std::int64_t> GetTensorShape(TF_Graph* graph, const TF_Output& output);
-
 // On TF_OK: nullopt means unknown rank, an empty vector means scalar, and -1 dimensions are unknown. On error, result is unchanged.
 TF_Code GetTensorShape(TF_Graph* graph, const TF_Output& output, std::optional<std::vector<std::int64_t>>& result, TF_Status* status = nullptr);
-
-std::vector<std::vector<std::int64_t>> GetTensorsShape(TF_Graph* graph, const std::vector<TF_Output>& output);
 
 TF_SessionOptions* CreateSessionOptions(double gpu_memory_fraction, TF_Status* status = nullptr);
 

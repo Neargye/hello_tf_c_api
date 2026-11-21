@@ -181,7 +181,11 @@ int main() {
     return 8;
   }
 
-  auto result = tf_utils::GetTensorData<float>(output_tensors[0]);
+  std::vector<float> result;
+  if (tf_utils::GetTensorData(output_tensors[0], result, status) != TF_OK) {
+    std::cout << "Failed to read output tensor: " << TF_Message(status) << std::endl;
+    return 9;
+  }
   if (result.size() != pixels.size()) {
     std::cout << "Unexpected output image size" << std::endl;
     return 9;

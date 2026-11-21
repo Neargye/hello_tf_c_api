@@ -74,8 +74,14 @@ int Run() {
     return 6;
   }
 
+  auto status = TF_NewStatus();
+  SCOPE_EXIT{ TF_DeleteStatus(status); };
   for (std::size_t i = 0; i < owned_tokens.size(); ++i) {
-    const auto value = tf_utils::GetStringTensorElement(tensor, i);
+    std::string value;
+    if (tf_utils::GetStringTensorElement(tensor, i, value, status) != TF_OK) {
+      std::cout << "Failed to read string at " << i << ": " << TF_Message(status) << std::endl;
+      return 7;
+    }
     if (value != owned_tokens[i]) {
       std::cout << "Element: " << i << " does not match" << std::endl;
       return 7;

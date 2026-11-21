@@ -88,22 +88,24 @@ int main() {
     return 2;
   }
 
-  auto code = tf_utils::RunSession(session, input_ops, input_tensors, out_ops, output_tensors, status);
-
-  if (code == TF_OK) {
-    auto data = tf_utils::GetTensorsData<float>(output_tensors);
-    const auto& result = data[0];
-    if (result.size() != 8) {
-      std::cout << "Unexpected output tensor data" << std::endl;
-      return 6;
-    }
-    std::cout << "Batch size: " << output_dims[0] << std::endl;
-    std::cout << "Output values 1: " << result[0] << ", " << result[1] << ", " << result[2] << ", " << result[3] << std::endl;
-    std::cout << "Output values 2: " << result[4] << ", " << result[5] << ", " << result[6] << ", " << result[7] << std::endl;
-  } else {
+  const auto code = tf_utils::RunSession(session, input_ops, input_tensors, out_ops, output_tensors, status);
+  if (code != TF_OK) {
     std::cout << "Failed to run session: " << TF_Message(status) << std::endl;
     return code;
   }
+
+  std::vector<float> result;
+  if (tf_utils::GetTensorData(output_tensors[0], result, status) != TF_OK) {
+    std::cout << "Failed to read output tensor: " << TF_Message(status) << std::endl;
+    return 6;
+  }
+  if (result.size() != 8) {
+    std::cout << "Unexpected output tensor data" << std::endl;
+    return 6;
+  }
+  std::cout << "Batch size: " << output_dims[0] << std::endl;
+  std::cout << "Output values 1: " << result[0] << ", " << result[1] << ", " << result[2] << ", " << result[3] << std::endl;
+  std::cout << "Output values 2: " << result[4] << ", " << result[5] << ", " << result[6] << ", " << result[7] << std::endl;
 
   return 0;
 }

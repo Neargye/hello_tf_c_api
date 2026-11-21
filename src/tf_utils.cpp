@@ -702,18 +702,6 @@ TF_Code GetStringTensorData(const TF_Tensor* tensor, std::vector<std::string>& r
   return TF_OK;
 }
 
-std::string GetStringTensorElement(const TF_Tensor* tensor, std::size_t index) {
-  std::string result;
-  GetStringTensorElement(tensor, index, result);
-  return result;
-}
-
-std::vector<std::string> GetStringTensorData(const TF_Tensor* tensor) {
-  std::vector<std::string> result;
-  GetStringTensorData(tensor, result);
-  return result;
-}
-
 TF_Tensor* CreateEmptyTensor(TF_DataType data_type, const std::int64_t* dims, std::size_t num_dims, std::size_t len) {
   if ((dims == nullptr && num_dims != 0) || !FitsTensorFlowIntParameter(num_dims)) {
     return nullptr;
@@ -834,23 +822,6 @@ TF_Code GetTensorShape(TF_Graph* graph, const TF_Output& output, std::optional<s
   }
   result = std::move(dims);
   return TF_OK;
-}
-
-std::vector<std::int64_t> GetTensorShape(TF_Graph* graph, const TF_Output& output) {
-  std::optional<std::vector<std::int64_t>> result;
-  GetTensorShape(graph, output, result);
-  return result ? std::move(*result) : std::vector<std::int64_t>{};
-}
-
-std::vector<std::vector<std::int64_t>> GetTensorsShape(TF_Graph* graph, const std::vector<TF_Output>& outputs) {
-  std::vector<std::vector<std::int64_t>> result;
-  result.reserve(outputs.size());
-
-  for (const auto& o : outputs) {
-    result.push_back(GetTensorShape(graph, o));
-  }
-
-  return result;
 }
 
 TF_SessionOptions* CreateSessionOptions(double gpu_memory_fraction, TF_Status* status) {

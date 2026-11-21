@@ -49,6 +49,13 @@
 
 namespace {
 
+template <typename T>
+void CheckTensorValues(const TF_Tensor* tensor, const std::vector<T>& expected) {
+  std::vector<T> actual;
+  REQUIRE(tf_utils::GetTensorData(tensor, actual) == TF_OK);
+  CHECK(actual == expected);
+}
+
 TF_Operation* AddPlaceholder(TF_Graph* graph, const char* name, TF_DataType data_type, TF_Status* status) {
   auto desc = TF_NewOperation(graph, "Placeholder", name);
   TF_SetAttrType(desc, "dtype", data_type);
@@ -159,7 +166,7 @@ TEST_CASE("CreateTensor copies numeric data") {
   CHECK(TF_Dim(tensor, 0) == dims[0]);
   CHECK(TF_Dim(tensor, 1) == dims[1]);
   CHECK(TF_TensorByteSize(tensor) == values.size() * sizeof(float));
-  CHECK(tf_utils::GetTensorData<float>(tensor) == values);
+  CheckTensorValues(tensor, values);
 }
 
 TEST_CASE("CreateTensor rejects mismatched tensor types and byte sizes") {
@@ -181,7 +188,7 @@ TEST_CASE("CreateTensor rejects mismatched tensor types and byte sizes") {
   SCOPE_EXIT{ tf_utils::DeleteTensor(inferred); };
   REQUIRE(inferred != nullptr);
   CHECK(TF_TensorType(inferred) == TF_INT32);
-  CHECK(tf_utils::GetTensorData<std::int32_t>(inferred) == int_values);
+  CheckTensorValues(inferred, int_values);
   CHECK(tf_utils::CreateTensor(dims, short_values) == nullptr);
 }
 
@@ -212,12 +219,12 @@ TEST_CASE("SetTensorData validates null tensors and updates tensor data") {
 
   REQUIRE(tensor != nullptr);
   CHECK(tf_utils::SetTensorData(tensor, values.data(), values.size() * sizeof(std::int32_t)));
-  CHECK(tf_utils::GetTensorData<std::int32_t>(tensor) == values);
+  CheckTensorValues(tensor, values);
   CHECK(tf_utils::SetTensorData(tensor, TF_TensorData(tensor), TF_TensorByteSize(tensor)));
-  CHECK(tf_utils::GetTensorData<std::int32_t>(tensor) == values);
+  CheckTensorValues(tensor, values);
   CHECK_FALSE(tf_utils::SetTensorData(tensor, short_values));
   CHECK_FALSE(tf_utils::SetTensorData(tensor, wrong_type_values));
-  CHECK(tf_utils::GetTensorData<std::int32_t>(tensor) == values);
+  CheckTensorValues(tensor, values);
 }
 
 TEST_CASE("SetTensorData writes logical elements without overwriting padding") {
@@ -233,7 +240,7 @@ TEST_CASE("SetTensorData writes logical elements without overwriting padding") {
   std::memset(buffer, 0x5a, buffer_bytes);
 
   CHECK(tf_utils::SetTensorData(tensor, values));
-  CHECK(tf_utils::GetTensorData<float>(tensor) == values);
+  CheckTensorValues(tensor, values);
   CHECK(buffer[logical_bytes] == 0x5a);
   CHECK_FALSE(tf_utils::SetTensorData(tensor, buffer, buffer_bytes));
   CHECK_FALSE(tf_utils::SetTensorData(tensor, nullptr, logical_bytes));
@@ -259,8 +266,7 @@ TEST_CASE("GetTensorData rejects mismatched tensor value types") {
   SCOPE_EXIT{ tf_utils::DeleteTensor(tensor); };
 
   REQUIRE(tensor != nullptr);
-  CHECK(tf_utils::GetTensorData<float>(tensor) == values);
-  CHECK(tf_utils::GetTensorData<std::int32_t>(tensor).empty());
+  CheckTensorValues(tensor, values);
 
   auto status = TF_NewStatus();
   SCOPE_EXIT{ TF_DeleteStatus(status); };
@@ -303,7 +309,6 @@ TEST_CASE("Numeric readers use the tensor shape instead of padded buffer size") 
       CHECK(tf_utils::GetTensorData(tensor, result, status) == TF_OK);
       CHECK(TF_GetCode(status) == TF_OK);
       CHECK(result == expected);
-      CHECK(tf_utils::GetTensorData<float>(tensor) == expected);
     }
   }
 
@@ -313,7 +318,7 @@ TEST_CASE("Numeric readers use the tensor shape instead of padded buffer size") 
   REQUIRE(TF_TensorData(scalar) != nullptr);
   std::memset(TF_TensorData(scalar), 0, 2 * sizeof(float));
   std::memcpy(TF_TensorData(scalar), &value, sizeof(value));
-  CHECK(tf_utils::GetTensorData<float>(scalar) == std::vector<float>{value});
+  CheckTensorValues(scalar, std::vector<float>{value});
 }
 
 TEST_CASE("String readers validate logical element counts and buffer capacity") {
@@ -352,7 +357,6 @@ TEST_CASE("String readers validate logical element counts and buffer capacity") 
     CHECK(tf_utils::GetStringTensorData(tensor, result, status) == TF_OK);
     CHECK(TF_GetCode(status) == TF_OK);
     CHECK(result == expected);
-    CHECK(tf_utils::GetStringTensorData(tensor) == expected);
     CHECK(tf_utils::GetStringTensorElement(tensor, static_cast<std::size_t>(dim), element, status) == TF_INVALID_ARGUMENT);
     CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
     CHECK(element == "unchanged");
@@ -475,7 +479,9 @@ TEST_CASE("RestoreCheckpoint runs restore target in caller-owned session") {
   CHECK(tf_utils::RunSession(session, inputs, input_tensors, outputs, output_tensors, status) == TF_OK);
   REQUIRE(TF_GetCode(status) == TF_OK);
   REQUIRE(output_tensors[0] != nullptr);
-  CHECK(tf_utils::GetStringTensorData(output_tensors[0]) == std::vector<std::string>{prefix});
+  std::vector<std::string> strings_read;
+  REQUIRE(tf_utils::GetStringTensorData(output_tensors[0], strings_read) == TF_OK);
+  CHECK(strings_read == std::vector<std::string>{prefix});
 }
 
 TEST_CASE("RestoreCheckpoint preserves TensorFlow status on restore failure") {
@@ -599,7 +605,7 @@ TEST_CASE("CreateEmptyTensor supports scalar tensors") {
   CHECK(TF_NumDims(tensor) == 0);
   CHECK(TF_TensorByteSize(tensor) == sizeof(float));
   CHECK(tf_utils::SetTensorData(tensor, &value, sizeof(value)));
-  CHECK(tf_utils::GetTensorData<float>(tensor) == std::vector<float>{value});
+  CheckTensorValues(tensor, std::vector<float>{value});
 }
 
 TEST_CASE("CreateEmptyTensor infers and validates fixed-size tensor byte size") {
@@ -651,10 +657,6 @@ TEST_CASE("GetTensorShape handles unknown rank safely") {
   REQUIRE(TF_GetCode(status) == TF_OK);
   REQUIRE(input != nullptr);
 
-  CHECK(tf_utils::GetTensorShape(graph, TF_Output{input, 0}).empty());
-  CHECK(tf_utils::GetTensorShape(nullptr, TF_Output{input, 0}).empty());
-  CHECK(tf_utils::GetTensorShape(graph, TF_Output{nullptr, 0}).empty());
-
   std::optional<std::vector<std::int64_t>> shape = std::vector<std::int64_t>{99};
   TF_SetStatus(status, TF_INVALID_ARGUMENT, "previous error");
   CHECK(tf_utils::GetTensorShape(graph, TF_Output{input, 0}, shape, status) == TF_OK);
@@ -671,6 +673,7 @@ TEST_CASE("GetTensorShape handles unknown rank safely") {
   CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
   CHECK(*shape == std::vector<std::int64_t>{-1, 3});
   CHECK(tf_utils::GetTensorShape(nullptr, TF_Output{input, 0}, shape) == TF_INVALID_ARGUMENT);
+  CHECK(tf_utils::GetTensorShape(graph, TF_Output{nullptr, 0}, shape, status) == TF_INVALID_ARGUMENT);
   CHECK(*shape == std::vector<std::int64_t>{-1, 3});
 
   auto scalar = AddFloatConst(graph, "scalar", 1.0f, status);
@@ -705,13 +708,15 @@ TEST_CASE("Tensor creation accepts maximum rank and zero-sized tensors") {
   SCOPE_EXIT{ tf_utils::DeleteTensor(tensor); };
   REQUIRE(tensor != nullptr);
   CHECK(TF_NumDims(tensor) == 254);
-  CHECK(tf_utils::GetTensorData<float>(tensor) == std::vector<float>{3.0f});
+  CheckTensorValues(tensor, std::vector<float>{3.0f});
 
   auto strings = tf_utils::CreateStringTensor(dims, std::vector<std::string>{std::string(100, 'x')});
   SCOPE_EXIT{ tf_utils::DeleteTensor(strings); };
   REQUIRE(strings != nullptr);
   CHECK(TF_NumDims(strings) == 254);
-  CHECK(tf_utils::GetStringTensorElement(strings, 0) == std::string(100, 'x'));
+  std::string element;
+  REQUIRE(tf_utils::GetStringTensorElement(strings, 0, element) == TF_OK);
+  CHECK(element == std::string(100, 'x'));
 
   const std::vector<std::int64_t> empty_dims = {2, 0, 3};
   auto empty = tf_utils::CreateTensor(TF_FLOAT, empty_dims, std::vector<float>{});
@@ -719,13 +724,15 @@ TEST_CASE("Tensor creation accepts maximum rank and zero-sized tensors") {
   REQUIRE(empty != nullptr);
   CHECK(TF_TensorByteSize(empty) == 0);
   CHECK(tf_utils::SetTensorData(empty, nullptr, 0));
-  CHECK(tf_utils::GetTensorData<float>(empty).empty());
+  CheckTensorValues(empty, std::vector<float>{});
 
   auto empty_strings = tf_utils::CreateStringTensor(empty_dims, std::vector<std::string>{});
   SCOPE_EXIT{ tf_utils::DeleteTensor(empty_strings); };
   REQUIRE(empty_strings != nullptr);
   CHECK(TF_TensorByteSize(empty_strings) == 0);
-  CHECK(tf_utils::GetStringTensorData(empty_strings).empty());
+  std::vector<std::string> strings_read;
+  REQUIRE(tf_utils::GetStringTensorData(empty_strings, strings_read) == TF_OK);
+  CHECK(strings_read.empty());
 }
 
 TEST_CASE("GetTensorShape rejects invalid output indices") {
@@ -737,9 +744,10 @@ TEST_CASE("GetTensorShape rejects invalid output indices") {
   REQUIRE(value != nullptr);
   auto target = AddNoOp(graph, "target", status);
   REQUIRE(target != nullptr);
-  CHECK(tf_utils::GetTensorShape(graph, TF_Output{value, -1}).empty());
-  CHECK(tf_utils::GetTensorShape(graph, TF_Output{value, 1}).empty());
-  CHECK(tf_utils::GetTensorShape(graph, TF_Output{target, 0}).empty());
+  std::optional<std::vector<std::int64_t>> shape;
+  CHECK(tf_utils::GetTensorShape(graph, TF_Output{value, -1}, shape, status) == TF_INVALID_ARGUMENT);
+  CHECK(tf_utils::GetTensorShape(graph, TF_Output{value, 1}, shape, status) == TF_INVALID_ARGUMENT);
+  CHECK(tf_utils::GetTensorShape(graph, TF_Output{target, 0}, shape, status) == TF_INVALID_ARGUMENT);
 }
 
 TEST_CASE("RunSession rejects invalid array elements and output indices") {
@@ -787,13 +795,13 @@ TEST_CASE("RunSession rejects invalid array elements and output indices") {
   INFO(std::string(TF_Message(status)));
   REQUIRE(code == TF_OK);
   CHECK(TF_GetCode(status) == TF_OK);
-  CHECK(tf_utils::GetTensorData<float>(output) == std::vector<float>{42.0f});
+  CheckTensorValues(output, std::vector<float>{42.0f});
 
   auto previous_output = output;
   CHECK(tf_utils::RunSession(session, &valid, &tensor, 1, &fetch, &output, 1, status) == TF_INVALID_ARGUMENT);
   CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
   CHECK(output == previous_output);
-  CHECK(tf_utils::GetTensorData<float>(output) == std::vector<float>{42.0f});
+  CheckTensorValues(output, std::vector<float>{42.0f});
   std::vector<TF_Tensor*> occupied_outputs = {nullptr, output};
   CHECK(tf_utils::RunSession(session, {valid}, {tensor}, {fetch, fetch}, occupied_outputs) == TF_INVALID_ARGUMENT);
   CHECK(occupied_outputs[0] == nullptr);
@@ -803,7 +811,7 @@ TEST_CASE("RunSession rejects invalid array elements and output indices") {
   output = nullptr;
   CHECK(tf_utils::RunSession(session, &valid, &tensor, 1, &fetch, &output, 1, status) == TF_OK);
   CHECK(TF_GetCode(status) == TF_OK);
-  CHECK(tf_utils::GetTensorData<float>(output) == std::vector<float>{42.0f});
+  CheckTensorValues(output, std::vector<float>{42.0f});
 }
 
 TEST_CASE("RunSession rejects mismatched vector sizes before calling TensorFlow") {
@@ -870,7 +878,7 @@ TEST_CASE("RunSession raw overload accepts zero input count with null input arra
   CHECK(tf_utils::RunSession(session, nullptr, nullptr, 0, &output, &output_tensor, 1, status) == TF_OK);
   CHECK(TF_GetCode(status) == TF_OK);
   REQUIRE(output_tensor != nullptr);
-  CHECK(tf_utils::GetTensorData<float>(output_tensor) == std::vector<float>{42.0f});
+  CheckTensorValues(output_tensor, std::vector<float>{42.0f});
 }
 
 TEST_CASE("RunSession runs target operations through vector overload") {
@@ -927,8 +935,6 @@ TEST_CASE("CreateStringTensor validates shape and round-trips embedded nulls") {
 
   REQUIRE(tensor != nullptr);
   CHECK(TF_TensorType(tensor) == TF_STRING);
-  CHECK(tf_utils::GetStringTensorData(tensor) == strings);
-  CHECK(tf_utils::GetStringTensorElement(tensor, strings.size()).empty());
 
   auto status = TF_NewStatus();
   SCOPE_EXIT{ TF_DeleteStatus(status); };
@@ -968,7 +974,9 @@ TEST_CASE("Raw byte tensor helpers reject string tensor storage") {
   REQUIRE(tensor != nullptr);
   std::uintptr_t raw_value = 0;
   CHECK_FALSE(tf_utils::SetTensorData(tensor, &raw_value, TF_TensorByteSize(tensor)));
-  CHECK(tf_utils::GetStringTensorData(tensor) == strings);
+  std::vector<std::string> strings_read;
+  REQUIRE(tf_utils::GetStringTensorData(tensor, strings_read) == TF_OK);
+  CHECK(strings_read == strings);
 }
 
 TEST_CASE("CreateStringTensor supports scalar and empty strings") {
@@ -981,7 +989,9 @@ TEST_CASE("CreateStringTensor supports scalar and empty strings") {
   REQUIRE(scalar_tensor != nullptr);
   CHECK(TF_TensorType(scalar_tensor) == TF_STRING);
   CHECK(TF_NumDims(scalar_tensor) == 0);
-  CHECK(tf_utils::GetStringTensorData(scalar_tensor) == scalar_string);
+  std::vector<std::string> strings_read;
+  REQUIRE(tf_utils::GetStringTensorData(scalar_tensor, strings_read) == TF_OK);
+  CHECK(strings_read == scalar_string);
 
   auto status = TF_NewStatus();
   SCOPE_EXIT{ TF_DeleteStatus(status); };
@@ -1009,7 +1019,8 @@ TEST_CASE("CreateStringTensor supports scalar and empty strings") {
 
   REQUIRE(tensor != nullptr);
   CHECK(TF_TensorType(tensor) == TF_STRING);
-  CHECK(tf_utils::GetStringTensorData(tensor) == strings);
+  REQUIRE(tf_utils::GetStringTensorData(tensor, strings_read) == TF_OK);
+  CHECK(strings_read == strings);
 }
 
 TEST_CASE("TF_STRING tensor round-trips through TensorFlow SessionRun") {
@@ -1056,6 +1067,8 @@ TEST_CASE("TF_STRING tensor round-trips through TensorFlow SessionRun") {
   CHECK(TF_Dim(output_tensors[0], 1) == dims[1]);
 
   for (std::size_t i = 0; i < strings.size(); ++i) {
-    CHECK(tf_utils::GetStringTensorElement(output_tensors[0], i) == strings[i]);
+    std::string element;
+    REQUIRE(tf_utils::GetStringTensorElement(output_tensors[0], i, element, status) == TF_OK);
+    CHECK(element == strings[i]);
   }
 }

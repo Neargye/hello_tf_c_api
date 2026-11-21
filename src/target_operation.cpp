@@ -122,7 +122,11 @@ std::optional<float> ReadScalar(TF_Session* session, TF_Output output, TF_Status
     return std::nullopt;
   }
 
-  const auto values = tf_utils::GetTensorData<float>(output_tensors[0]);
+  std::vector<float> values;
+  if (tf_utils::GetTensorData(output_tensors[0], values, status) != TF_OK) {
+    std::cout << "Failed to read output tensor: " << TF_Message(status) << std::endl;
+    return std::nullopt;
+  }
   if (values.size() != 1) {
     std::cout << "Unexpected scalar output size" << std::endl;
     return std::nullopt;
