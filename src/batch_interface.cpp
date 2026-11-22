@@ -71,7 +71,6 @@ int main() {
     return 4;
   }
 
-  const std::vector<std::int64_t> output_dims = {2, 4}; // batch 2
   const std::vector<TF_Output> out_ops = {{TF_GraphOperationByName(graph, "output_node0"), 0}};
   if (out_ops[0].oper == nullptr) {
     std::cout << "Failed to find output operation" << std::endl;
@@ -94,16 +93,23 @@ int main() {
     return code;
   }
 
+  auto* output_tensor = output_tensors[0];
+  const auto rank = TF_NumDims(output_tensor);
+  if (rank != 2 || TF_Dim(output_tensor, 0) != input_dims[0] || TF_Dim(output_tensor, 1) != 4) {
+    std::cout << "Expected output shape [" << input_dims[0] << ", 4], got [";
+    for (int i = 0; i < rank; ++i) {
+      std::cout << (i == 0 ? "" : ", ") << TF_Dim(output_tensor, i);
+    }
+    std::cout << "]" << std::endl;
+    return 6;
+  }
+
   std::vector<float> result;
-  if (tf_utils::GetTensorData(output_tensors[0], result, status) != TF_OK) {
+  if (tf_utils::GetTensorData(output_tensor, result, status) != TF_OK) {
     std::cout << "Failed to read output tensor: " << TF_Message(status) << std::endl;
     return 6;
   }
-  if (result.size() != 8) {
-    std::cout << "Unexpected output tensor data" << std::endl;
-    return 6;
-  }
-  std::cout << "Batch size: " << output_dims[0] << std::endl;
+  std::cout << "Batch size: " << TF_Dim(output_tensor, 0) << std::endl;
   std::cout << "Output values 1: " << result[0] << ", " << result[1] << ", " << result[2] << ", " << result[3] << std::endl;
   std::cout << "Output values 2: " << result[4] << ", " << result[5] << ", " << result[6] << ", " << result[7] << std::endl;
 

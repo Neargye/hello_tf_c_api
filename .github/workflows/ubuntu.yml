@@ -55,6 +55,7 @@ jobs:
         python -m venv build/model-env
         build/model-env/bin/python -m pip install "tensorflow==${tensorflow_version}"
         build/model-env/bin/python tools/create_example_graph.py
+        build/model-env/bin/python test/test_batch_interface.py build/batch_interface
         git diff --exit-code -- models/graph.pb
         cd build/generated-model
         timeout 120 ../repeated_inference | tee output.txt

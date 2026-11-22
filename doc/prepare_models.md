@@ -7,7 +7,7 @@ The examples load the bundled `models/graph.pb`. CMake copies it to the build di
 The inference examples use these operation names:
 
 - `input_4`: float input, shape `[batch, 5, 12]`.
-- `output_node0`: float output, shape `[batch, 4]`.
+- `output_node0`: float output, shape `[batch, 4]`. The batch example checks the returned tensor shape before printing four values for each input.
 
 Tensor names include an output index, such as `input_4:0`. Pass only `input_4` to `TF_GraphOperationByName`, then use `TF_Output{operation, 0}`. The [graph_info](../src/graph_info.cpp) example lists operations and shapes.
 
