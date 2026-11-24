@@ -136,7 +136,7 @@ int main(int argc, char** argv) {
     return 4;
   }
 
-  auto input_tensor = tf_utils::CreateTensor(TF_FLOAT, image_dims, image_values);
+  auto input_tensor = tf_utils::CreateTensor(image_dims, image_values);
   SCOPE_EXIT{ tf_utils::DeleteTensor(input_tensor); };
   if (input_tensor == nullptr) {
     std::cout << "Failed to create image tensor" << std::endl;

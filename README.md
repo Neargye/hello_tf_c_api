@@ -70,6 +70,7 @@ On Windows, the second line copies the required DLLs to the executable directory
 For raw C API examples, use the project's `target_link_tensorflow(your_target)` function. There is no installable CMake package.
 
 - `CreateTensor(dims, values)` infers the TensorFlow type from the vector element type. Use `CreateStringTensor` for strings.
+- `AllocateTensor(dtype, dims)` allocates fixed-size elements using the shape and dtype. Populate the data before reading. The raw-buffer `CreateTensor` checks the supplied byte count before copying.
 - `CreateSession(graph, status)` uses default session options. Pass caller-owned options as the third argument to configure the session. Pass the same status to `LoadGraph`, session creation and inference, and read `TF_Message(status)` when a call fails.
 - Tensor readers write to a result reference, return `TF_Code` and leave the result unchanged on error. They distinguish errors from valid empty values.
 - `GetTensorShape` writes `nullopt` for unknown rank, an empty vector for a scalar, and `-1` for unknown dimensions.

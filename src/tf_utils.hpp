@@ -171,21 +171,13 @@ TF_Code RunSession(TF_Session* session,
 TF_Tensor* CreateTensor(TF_DataType data_type, const std::int64_t* dims, std::size_t num_dims, const void* data, std::size_t len);
 
 template <typename T>
-TF_Tensor* CreateTensor(TF_DataType data_type, const std::vector<std::int64_t>& dims, const std::vector<T>& data) {
+TF_Tensor* CreateTensor(const std::vector<std::int64_t>& dims, const std::vector<T>& data) {
   static_assert(detail::IsSupportedTensorValueType<T>(), "Use CreateStringTensor for TF_STRING and supported arithmetic types for numeric tensors.");
-  if (data_type != detail::TensorDataTypeValue<T>()) {
-    return nullptr;
-  }
   if (data.size() > (std::numeric_limits<std::size_t>::max)() / sizeof(T)) {
     return nullptr;
   }
 
-  return CreateTensor(data_type, dims.data(), dims.size(), data.data(), data.size() * sizeof(T));
-}
-
-template <typename T>
-TF_Tensor* CreateTensor(const std::vector<std::int64_t>& dims, const std::vector<T>& data) {
-  return CreateTensor(detail::TensorDataTypeValue<T>(), dims, data);
+  return CreateTensor(detail::TensorDataTypeValue<T>(), dims.data(), dims.size(), data.data(), data.size() * sizeof(T));
 }
 
 TF_Tensor* CreateStringTensor(const std::int64_t* dims, std::size_t num_dims, const std::string_view* strings, std::size_t num_strings);
@@ -199,9 +191,10 @@ TF_Code GetStringTensorElement(const TF_Tensor* tensor, std::size_t index, std::
 
 TF_Code GetStringTensorData(const TF_Tensor* tensor, std::vector<std::string>& result, TF_Status* status = nullptr);
 
-TF_Tensor* CreateEmptyTensor(TF_DataType data_type, const std::int64_t* dims, std::size_t num_dims, std::size_t len = 0);
+// Allocate fixed-size tensor storage. Fill its contents before reading.
+TF_Tensor* AllocateTensor(TF_DataType data_type, const std::int64_t* dims, std::size_t num_dims);
 
-TF_Tensor* CreateEmptyTensor(TF_DataType data_type, const std::vector<std::int64_t>& dims, std::size_t len = 0);
+TF_Tensor* AllocateTensor(TF_DataType data_type, const std::vector<std::int64_t>& dims);
 
 void DeleteTensor(TF_Tensor* tensor);
 

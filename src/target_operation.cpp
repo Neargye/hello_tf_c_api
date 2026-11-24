@@ -43,7 +43,7 @@ TF_Operation* FinishOperation(TF_OperationDescription* desc, TF_Status* status) 
 TF_Operation* AddScalarConst(TF_Graph* graph, const char* name, float value, TF_Status* status) {
   const std::vector<std::int64_t> dims = {};
   const std::vector<float> values = {value};
-  auto tensor = tf_utils::CreateTensor(TF_FLOAT, dims, values);
+  auto tensor = tf_utils::CreateTensor(dims, values);
   SCOPE_EXIT{ tf_utils::DeleteTensor(tensor); };
   if (tensor == nullptr) {
     return nullptr;
@@ -209,7 +209,7 @@ int main() {
   const std::vector<const TF_Operation*> train_targets = {train_op};
 
   for (int i = 0; i < 3; ++i) {
-    auto delta_tensor = tf_utils::CreateTensor(TF_FLOAT, scalar_dims, delta_value);
+    auto delta_tensor = tf_utils::CreateTensor(scalar_dims, delta_value);
     SCOPE_EXIT{ tf_utils::DeleteTensor(delta_tensor); };
     if (delta_tensor == nullptr) {
       std::cout << "Failed to create delta tensor" << std::endl;

@@ -52,7 +52,7 @@ int main() {
   };
 
 
-  auto input_tensor = tf_utils::CreateTensor(TF_FLOAT, input_dims, input_vals);
+  auto input_tensor = tf_utils::CreateTensor(input_dims, input_vals);
   SCOPE_EXIT{ tf_utils::DeleteTensor(input_tensor); };
   if (input_tensor == nullptr) {
     std::cout << "Failed to create input tensor" << std::endl;

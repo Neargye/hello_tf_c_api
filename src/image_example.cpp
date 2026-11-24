@@ -155,7 +155,7 @@ int main() {
     return 5;
   }
 
-  auto input_tensor = tf_utils::CreateTensor(TF_UINT8, image_dims, pixels);
+  auto input_tensor = tf_utils::CreateTensor(image_dims, pixels);
   SCOPE_EXIT{ tf_utils::DeleteTensor(input_tensor); };
   if (input_tensor == nullptr) {
     std::cout << "Failed to create image tensor" << std::endl;

@@ -74,7 +74,7 @@ TF_Operation* AddIdentity(TF_Graph* graph, const char* name, TF_Output input, TF
 TF_Operation* AddFloatConst(TF_Graph* graph, const char* name, float value, TF_Status* status) {
   const std::vector<std::int64_t> dims = {};
   const std::vector<float> values = {value};
-  auto tensor = tf_utils::CreateTensor(TF_FLOAT, dims, values);
+  auto tensor = tf_utils::CreateTensor(dims, values);
   SCOPE_EXIT{ tf_utils::DeleteTensor(tensor); };
   if (tensor == nullptr) {
     return nullptr;
@@ -157,7 +157,7 @@ TEST_CASE("CreateTensor copies numeric data") {
   const std::vector<std::int64_t> dims = {2, 2};
   const std::vector<float> values = {1.0f, 2.0f, 3.0f, 4.0f};
 
-  auto tensor = tf_utils::CreateTensor(TF_FLOAT, dims, values);
+  auto tensor = tf_utils::CreateTensor(dims, values);
   SCOPE_EXIT{ tf_utils::DeleteTensor(tensor); };
 
   REQUIRE(tensor != nullptr);
@@ -169,20 +169,16 @@ TEST_CASE("CreateTensor copies numeric data") {
   CheckTensorValues(tensor, values);
 }
 
-TEST_CASE("CreateTensor rejects mismatched tensor types and byte sizes") {
+TEST_CASE("CreateTensor infers numeric types and rejects invalid byte sizes") {
   const std::vector<std::int64_t> dims = {2};
   const std::vector<std::int32_t> int_values = {1, 2};
   const std::vector<float> short_values = {1.0f};
   const std::vector<float> long_values = {1.0f, 2.0f, 3.0f};
 
-  CHECK(tf_utils::CreateTensor(TF_FLOAT, dims, int_values) == nullptr);
   CHECK(tf_utils::CreateTensor(TF_FLOAT, dims.data(), dims.size(), short_values.data(), short_values.size() * sizeof(float)) == nullptr);
   CHECK(tf_utils::CreateTensor(TF_FLOAT, dims.data(), dims.size(), long_values.data(), long_values.size() * sizeof(float)) == nullptr);
-  CHECK(tf_utils::CreateTensor(TF_STRING, dims, int_values) == nullptr);
   CHECK(tf_utils::CreateTensor(TF_STRING, dims.data(), dims.size(), nullptr, 0) == nullptr);
-  CHECK(tf_utils::CreateEmptyTensor(TF_STRING, dims, 0) == nullptr);
-  CHECK(tf_utils::CreateEmptyTensor(TF_FLOAT, dims, short_values.size() * sizeof(float)) == nullptr);
-  CHECK(tf_utils::CreateEmptyTensor(TF_FLOAT, dims, long_values.size() * sizeof(float)) == nullptr);
+  CHECK(tf_utils::AllocateTensor(TF_STRING, dims) == nullptr);
 
   auto inferred = tf_utils::CreateTensor(dims, int_values);
   SCOPE_EXIT{ tf_utils::DeleteTensor(inferred); };
@@ -214,7 +210,7 @@ TEST_CASE("SetTensorData validates null tensors and updates tensor data") {
 
   CHECK_FALSE(tf_utils::SetTensorData(nullptr, values.data(), values.size() * sizeof(std::int32_t)));
 
-  auto tensor = tf_utils::CreateEmptyTensor(TF_INT32, dims, values.size() * sizeof(std::int32_t));
+  auto tensor = tf_utils::AllocateTensor(TF_INT32, dims);
   SCOPE_EXIT{ tf_utils::DeleteTensor(tensor); };
 
   REQUIRE(tensor != nullptr);
@@ -262,7 +258,7 @@ TEST_CASE("GetTensorData rejects mismatched tensor value types") {
   const std::vector<std::int64_t> dims = {2};
   const std::vector<float> values = {1.0f, 2.0f};
 
-  auto tensor = tf_utils::CreateTensor(TF_FLOAT, dims, values);
+  auto tensor = tf_utils::CreateTensor(dims, values);
   SCOPE_EXIT{ tf_utils::DeleteTensor(tensor); };
 
   REQUIRE(tensor != nullptr);
@@ -595,10 +591,10 @@ TEST_CASE("CreateSessionOptions rejects negative thread counts") {
   CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
 }
 
-TEST_CASE("CreateEmptyTensor supports scalar tensors") {
+TEST_CASE("AllocateTensor supports scalar tensors") {
   const float value = 3.5f;
 
-  auto tensor = tf_utils::CreateEmptyTensor(TF_FLOAT, nullptr, 0);
+  auto tensor = tf_utils::AllocateTensor(TF_FLOAT, nullptr, 0);
   SCOPE_EXIT{ tf_utils::DeleteTensor(tensor); };
 
   REQUIRE(tensor != nullptr);
@@ -608,16 +604,14 @@ TEST_CASE("CreateEmptyTensor supports scalar tensors") {
   CheckTensorValues(tensor, std::vector<float>{value});
 }
 
-TEST_CASE("CreateEmptyTensor infers and validates fixed-size tensor byte size") {
+TEST_CASE("AllocateTensor derives the byte size from type and shape") {
   const std::vector<std::int64_t> dims = {2, 2};
 
-  auto tensor = tf_utils::CreateEmptyTensor(TF_FLOAT, dims);
+  auto tensor = tf_utils::AllocateTensor(TF_FLOAT, dims);
   SCOPE_EXIT{ tf_utils::DeleteTensor(tensor); };
 
   REQUIRE(tensor != nullptr);
   CHECK(TF_TensorByteSize(tensor) == 4 * sizeof(float));
-  CHECK(tf_utils::CreateEmptyTensor(TF_FLOAT, dims, sizeof(float)) == nullptr);
-  CHECK(tf_utils::CreateEmptyTensor(TF_FLOAT, dims, 5 * sizeof(float)) == nullptr);
 }
 
 TEST_CASE("Public helpers reject dimensions and counts that do not fit TensorFlow C API int parameters") {
@@ -625,7 +619,7 @@ TEST_CASE("Public helpers reject dimensions and counts that do not fit TensorFlo
   const std::int64_t dim = 1;
   const std::string_view string_value = "value";
 
-  CHECK(tf_utils::CreateEmptyTensor(TF_FLOAT, &dim, too_many, 0) == nullptr);
+  CHECK(tf_utils::AllocateTensor(TF_FLOAT, &dim, too_many) == nullptr);
   CHECK(tf_utils::CreateTensor(TF_FLOAT, &dim, too_many, nullptr, 0) == nullptr);
   CHECK(tf_utils::CreateStringTensor(&dim, too_many, &string_value, 1) == nullptr);
 
@@ -687,24 +681,24 @@ TEST_CASE("GetTensorShape handles unknown rank safely") {
 
 TEST_CASE("Tensor creation rejects unsupported ranks and overflowing shapes") {
   const std::vector<std::int64_t> excessive_rank(255, 1);
-  CHECK(tf_utils::CreateEmptyTensor(TF_FLOAT, excessive_rank) == nullptr);
-  CHECK(tf_utils::CreateTensor(TF_FLOAT, excessive_rank, std::vector<float>{1.0f}) == nullptr);
+  CHECK(tf_utils::AllocateTensor(TF_FLOAT, excessive_rank) == nullptr);
+  CHECK(tf_utils::CreateTensor(excessive_rank, std::vector<float>{1.0f}) == nullptr);
   CHECK(tf_utils::CreateStringTensor(excessive_rank, std::vector<std::string>{"value"}) == nullptr);
 
   // The intermediate product fits size_t on 64-bit hosts, but not TensorFlow's int64_t.
   const auto max_dim = std::numeric_limits<std::int64_t>::max();
   const std::vector<std::int64_t> overflow = {max_dim, 2, 0};
-  CHECK(tf_utils::CreateEmptyTensor(TF_UINT8, overflow) == nullptr);
-  CHECK(tf_utils::CreateTensor(TF_UINT8, overflow, std::vector<std::uint8_t>{}) == nullptr);
+  CHECK(tf_utils::AllocateTensor(TF_UINT8, overflow) == nullptr);
+  CHECK(tf_utils::CreateTensor(overflow, std::vector<std::uint8_t>{}) == nullptr);
   CHECK(tf_utils::CreateStringTensor(overflow, std::vector<std::string>{}) == nullptr);
 
-  CHECK(tf_utils::CreateEmptyTensor(TF_FLOAT, {0, -1}) == nullptr);
+  CHECK(tf_utils::AllocateTensor(TF_FLOAT, {0, -1}) == nullptr);
   CHECK(tf_utils::CreateStringTensor({0, -1}, std::vector<std::string>{}) == nullptr);
 }
 
 TEST_CASE("Tensor creation accepts maximum rank and zero-sized tensors") {
   const std::vector<std::int64_t> dims(254, 1);
-  auto tensor = tf_utils::CreateTensor(TF_FLOAT, dims, std::vector<float>{3.0f});
+  auto tensor = tf_utils::CreateTensor(dims, std::vector<float>{3.0f});
   SCOPE_EXIT{ tf_utils::DeleteTensor(tensor); };
   REQUIRE(tensor != nullptr);
   CHECK(TF_NumDims(tensor) == 254);
@@ -719,7 +713,7 @@ TEST_CASE("Tensor creation accepts maximum rank and zero-sized tensors") {
   CHECK(element == std::string(100, 'x'));
 
   const std::vector<std::int64_t> empty_dims = {2, 0, 3};
-  auto empty = tf_utils::CreateTensor(TF_FLOAT, empty_dims, std::vector<float>{});
+  auto empty = tf_utils::CreateTensor(empty_dims, std::vector<float>{});
   SCOPE_EXIT{ tf_utils::DeleteTensor(empty); };
   REQUIRE(empty != nullptr);
   CHECK(TF_TensorByteSize(empty) == 0);
@@ -764,7 +758,7 @@ TEST_CASE("RunSession rejects invalid array elements and output indices") {
   auto session = tf_utils::CreateSession(graph, status);
   SCOPE_EXIT{ tf_utils::DeleteSession(session); };
   REQUIRE(session != nullptr);
-  auto tensor = tf_utils::CreateTensor(TF_FLOAT, {}, std::vector<float>{42.0f});
+  auto tensor = tf_utils::CreateTensor({}, std::vector<float>{42.0f});
   SCOPE_EXIT{ tf_utils::DeleteTensor(tensor); };
   REQUIRE(tensor != nullptr);
 
@@ -836,7 +830,7 @@ TEST_CASE("RunSession rejects mismatched vector sizes before calling TensorFlow"
 
   const std::vector<std::int64_t> dims = {1};
   const std::vector<float> values = {42.0f};
-  auto input_tensor = tf_utils::CreateTensor(TF_FLOAT, dims, values);
+  auto input_tensor = tf_utils::CreateTensor(dims, values);
   SCOPE_EXIT{ tf_utils::DeleteTensor(input_tensor); };
   REQUIRE(input_tensor != nullptr);
 

@@ -702,26 +702,17 @@ TF_Code GetStringTensorData(const TF_Tensor* tensor, std::vector<std::string>& r
   return TF_OK;
 }
 
-TF_Tensor* CreateEmptyTensor(TF_DataType data_type, const std::int64_t* dims, std::size_t num_dims, std::size_t len) {
-  if ((dims == nullptr && num_dims != 0) || !FitsTensorFlowIntParameter(num_dims)) {
-    return nullptr;
-  }
-
+TF_Tensor* AllocateTensor(TF_DataType data_type, const std::int64_t* dims, std::size_t num_dims) {
   std::size_t expected_len = 0;
   if (!ExpectedTensorByteSize(data_type, dims, num_dims, expected_len)) {
     return nullptr;
   }
 
-  const auto allocation_len = (len == 0 && expected_len != 0) ? expected_len : len;
-  if (allocation_len != expected_len) {
-    return nullptr;
-  }
-
-  return TF_AllocateTensor(data_type, dims, static_cast<int>(num_dims), allocation_len);
+  return TF_AllocateTensor(data_type, dims, static_cast<int>(num_dims), expected_len);
 }
 
-TF_Tensor* CreateEmptyTensor(TF_DataType data_type, const std::vector<std::int64_t>& dims, std::size_t len) {
-  return CreateEmptyTensor(data_type, dims.data(), dims.size(), len);
+TF_Tensor* AllocateTensor(TF_DataType data_type, const std::vector<std::int64_t>& dims) {
+  return AllocateTensor(data_type, dims.data(), dims.size());
 }
 
 TF_Tensor* CreateTensor(TF_DataType data_type, const std::int64_t* dims, std::size_t num_dims, const void* data, std::size_t len) {
@@ -734,7 +725,7 @@ TF_Tensor* CreateTensor(TF_DataType data_type, const std::int64_t* dims, std::si
     return nullptr;
   }
 
-  auto tensor = CreateEmptyTensor(data_type, dims, num_dims, expected_len);
+  auto tensor = TF_AllocateTensor(data_type, dims, static_cast<int>(num_dims), expected_len);
   if (tensor == nullptr) {
     return nullptr;
   }
