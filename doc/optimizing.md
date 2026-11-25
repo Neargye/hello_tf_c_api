@@ -6,9 +6,9 @@ Load the graph and create the session once. Keep the operation handles. For stat
 
 `SetTensorData` writes in place. A graph can retain the input buffer after `RunSession` returns. For example, after `AssignVariableOp` stores an input, writing to that buffer can change the variable. Create a new input tensor for the next value when the graph retains the previous one.
 
-Keep input tensors alive during `RunSession`. The caller owns returned output tensors: delete each one after use and reset its slot to `nullptr` before the next call. `DeleteTensors` deletes the tensors but does not clear the pointers.
+Keep input tensors alive during `RunSession`. The caller owns returned output tensors: release them after use. For a vector, `DeleteTensors(outputs)` frees the tensors and resets the slots to `nullptr` for the next call. For a raw array, reset each slot after deleting its tensor.
 
-The [repeated_inference](../src/repeated_inference.cpp) example demonstrates reuse. It also runs a fresh reference session on each iteration to check the result, so its total runtime is not an inference benchmark.
+The [repeated_inference](../src/repeated_inference.cpp) example runs ten iterations with one session and one input tensor. The regression test compares each iteration with a fresh session and a separately populated input tensor.
 
 ## Match the model's input
 

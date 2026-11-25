@@ -130,6 +130,58 @@ TEST_CASE("Hello TF C API") {
   CHECK(std::string(TF_Version()) == HELLO_TF_EXPECTED_VERSION);
 }
 
+TEST_CASE("Repeated inference with reused input and output slots matches fresh sessions") {
+  auto status = TF_NewStatus();
+  SCOPE_EXIT{ TF_DeleteStatus(status); };
+  auto graph = tf_utils::LoadGraph("graph.pb", status);
+  SCOPE_EXIT{ tf_utils::DeleteGraph(graph); };
+  REQUIRE(graph != nullptr);
+  const TF_Output input{TF_GraphOperationByName(graph, "input_4"), 0};
+  const TF_Output output{TF_GraphOperationByName(graph, "output_node0"), 0};
+  REQUIRE(input.oper != nullptr);
+  REQUIRE(output.oper != nullptr);
+  auto session = tf_utils::CreateSession(graph, status);
+  SCOPE_EXIT{ tf_utils::DeleteSession(session); };
+  REQUIRE(session != nullptr);
+
+  const std::vector<std::int64_t> dims{1, 5, 12};
+  std::vector<float> values(60);
+  auto tensor = tf_utils::AllocateTensor(TF_FLOAT, dims);
+  SCOPE_EXIT{ tf_utils::DeleteTensor(tensor); };
+  REQUIRE(tensor != nullptr);
+  std::vector<TF_Tensor*> outputs(1, nullptr);
+  for (int iteration = 0; iteration < 10; ++iteration) {
+    CAPTURE(iteration);
+    for (std::size_t i = 0; i < values.size(); ++i) {
+      values[i] = static_cast<float>(iteration) + static_cast<float>(i) / 100.0f;
+    }
+    REQUIRE(tf_utils::SetTensorData(tensor, values));
+    REQUIRE(outputs.size() == 1);
+    REQUIRE(outputs[0] == nullptr);
+    SCOPE_EXIT{ tf_utils::DeleteTensors(outputs); };
+    REQUIRE(tf_utils::RunSession(session, &input, &tensor, 1, &output, outputs.data(), 1, status) == TF_OK);
+
+    auto fresh_session = tf_utils::CreateSession(graph, status);
+    SCOPE_EXIT{ tf_utils::DeleteSession(fresh_session); };
+    REQUIRE(fresh_session != nullptr);
+    auto fresh_tensor = tf_utils::CreateTensor(dims, values);
+    SCOPE_EXIT{ tf_utils::DeleteTensor(fresh_tensor); };
+    REQUIRE(fresh_tensor != nullptr);
+    TF_Tensor* fresh_output = nullptr;
+    SCOPE_EXIT{ tf_utils::DeleteTensor(fresh_output); };
+    REQUIRE(tf_utils::RunSession(fresh_session, &input, &fresh_tensor, 1, &output, &fresh_output, 1, status) == TF_OK);
+    std::vector<float> actual;
+    std::vector<float> expected;
+    REQUIRE(tf_utils::GetTensorData(outputs[0], actual, status) == TF_OK);
+    REQUIRE(tf_utils::GetTensorData(fresh_output, expected, status) == TF_OK);
+    REQUIRE(actual.size() == 4);
+    REQUIRE(expected.size() == actual.size());
+    for (std::size_t i = 0; i < actual.size(); ++i) {
+      CHECK(actual[i] == doctest::Approx(expected[i]).epsilon(1.0e-5));
+    }
+  }
+}
+
 TEST_CASE("DataTypeToString recognizes current low-precision C API types") {
   const struct {
     TF_DataType type;

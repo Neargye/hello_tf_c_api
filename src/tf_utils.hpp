@@ -198,7 +198,8 @@ TF_Tensor* AllocateTensor(TF_DataType data_type, const std::vector<std::int64_t>
 
 void DeleteTensor(TF_Tensor* tensor);
 
-void DeleteTensors(const std::vector<TF_Tensor*>& tensors);
+// Release each tensor and reset its slot to nullptr. The vector keeps its size.
+void DeleteTensors(std::vector<TF_Tensor*>& tensors);
 
 // Writes to the existing buffer. Reuse it only after all readers have finished.
 // Outputs and graph state (such as an assigned variable) can retain the buffer after RunSession.

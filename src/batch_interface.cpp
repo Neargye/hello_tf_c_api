@@ -64,7 +64,7 @@ int main() {
     return 3;
   }
 
-  const std::vector<TF_Tensor*> input_tensors = {tf_utils::CreateTensor(input_dims, input_vals_batch)};
+  std::vector<TF_Tensor*> input_tensors = {tf_utils::CreateTensor(input_dims, input_vals_batch)};
   SCOPE_EXIT{ tf_utils::DeleteTensors(input_tensors); };
   if (input_tensors[0] == nullptr) {
     std::cout << "Failed to create input tensor" << std::endl;

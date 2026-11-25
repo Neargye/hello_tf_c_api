@@ -751,9 +751,10 @@ void DeleteTensor(TF_Tensor* tensor) {
   }
 }
 
-void DeleteTensors(const std::vector<TF_Tensor*>& tensors) {
+void DeleteTensors(std::vector<TF_Tensor*>& tensors) {
   for (auto& t : tensors) {
     DeleteTensor(t);
+    t = nullptr;
   }
 }
 

@@ -74,7 +74,7 @@ For raw C API examples, use the project's `target_link_tensorflow(your_target)` 
 - `CreateSession(graph, status)` uses default session options. Pass caller-owned options as the third argument to configure the session. Pass the same status to `LoadGraph`, session creation and inference, and read `TF_Message(status)` when a call fails.
 - Tensor readers write to a result reference, return `TF_Code` and leave the result unchanged on error. They distinguish errors from valid empty values.
 - `GetTensorShape` writes `nullopt` for unknown rank, an empty vector for a scalar, and `-1` for unknown dimensions.
-- `RunSession` requires output slots initialized to `nullptr`. Delete returned tensors and reset the slots before reuse.
+- `RunSession` requires output slots initialized to `nullptr`. For a vector of owned tensors, `DeleteTensors(outputs)` releases them and resets every slot to `nullptr` while retaining the vector size.
 
 ## More
 
