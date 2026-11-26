@@ -74,17 +74,6 @@ bool WriteSampleImage(const std::string& path) {
   return cv::imwrite(path, image);
 }
 
-std::vector<float> FlattenFloatImage(const cv::Mat& image) {
-  if (!image.isContinuous()) {
-    return FlattenFloatImage(image.clone());
-  }
-
-  const auto* begin = image.ptr<float>();
-  const auto* end = begin + image.total() * static_cast<std::size_t>(image.channels());
-
-  return {begin, end};
-}
-
 } // namespace
 
 int main(int argc, char** argv) {
@@ -118,7 +107,9 @@ int main(int argc, char** argv) {
     static_cast<std::int64_t>(float_image.cols),
     static_cast<std::int64_t>(float_image.channels()),
   };
-  const auto image_values = FlattenFloatImage(float_image);
+  // convertTo allocated a continuous matrix, so its pixels form one buffer.
+  const auto* first_value = float_image.ptr<float>();
+  const std::vector<float> image_values(first_value, first_value + float_image.total() * static_cast<std::size_t>(float_image.channels()));
 
   auto status = TF_NewStatus();
   SCOPE_EXIT{ TF_DeleteStatus(status); };
@@ -145,7 +136,7 @@ int main(int argc, char** argv) {
 
   auto session = tf_utils::CreateSession(graph, status);
   SCOPE_EXIT{ tf_utils::DeleteSession(session); };
-  if (session == nullptr || TF_GetCode(status) != TF_OK) {
+  if (session == nullptr) {
     std::cout << "Failed to create session: " << TF_Message(status) << std::endl;
     return 6;
   }
@@ -168,20 +159,23 @@ int main(int argc, char** argv) {
     return 8;
   }
   if (result.size() != image_values.size()) {
-    std::cout << "Unexpected output image size" << std::endl;
-    return 8;
+    std::cout << "Expected " << image_values.size() << " output values, got " << result.size() << std::endl;
+    return 9;
   }
 
   for (std::size_t i = 0; i < image_values.size(); ++i) {
     if (!AlmostEqual(result[i], image_values[i])) {
-      std::cout << "Unexpected output image value for element: " << i << std::endl;
-      return 9;
+      std::cout << "Expected output value " << image_values[i] << " at element " << i << ", got " << result[i] << std::endl;
+      return 10;
     }
   }
 
-  if (use_sample && (!AlmostEqual(result[0], 1.0f) || !AlmostEqual(result[1], 127.0f / 255.0f) || !AlmostEqual(result[2], 0.0f))) {
-    std::cout << "Unexpected RGB channels for the first sample pixel" << std::endl;
-    return 10;
+  // The sample's first BGR pixel is {0, 127, 255}, so RGB order puts 1.0 first.
+  const float expected_rgb[] = {1.0f, 127.0f / 255.0f, 0.0f};
+  if (use_sample && (!AlmostEqual(result[0], expected_rgb[0]) || !AlmostEqual(result[1], expected_rgb[1]) || !AlmostEqual(result[2], expected_rgb[2]))) {
+    std::cout << "Expected first sample pixel RGB " << expected_rgb[0] << ", " << expected_rgb[1] << ", " << expected_rgb[2]
+              << ", got " << result[0] << ", " << result[1] << ", " << result[2] << std::endl;
+    return 11;
   }
 
   std::cout << "Read image file: " << image_path << std::endl;

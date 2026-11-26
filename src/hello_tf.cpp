@@ -20,13 +20,9 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE  OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-#if defined(_MSC_VER) && !defined(COMPILER_MSVC)
-#  define COMPILER_MSVC // Set MSVC visibility of exported symbols in the shared library.
-#endif
-
 #if defined(_MSC_VER)
 #  pragma warning(push)
-#  pragma warning(disable : 4190)
+#  pragma warning(disable : 4190) // c_api.h declares TF_NewWhile with C linkage and a C++ return type.
 #endif
 
 #include <tensorflow/c/c_api.h> // TensorFlow C API header.

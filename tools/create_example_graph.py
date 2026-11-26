@@ -41,8 +41,7 @@ def generate_graph(output: Path) -> None:
             "tf.compat.v1."
         )
 
-    tf.compat.v1.disable_eager_execution()
-
+    # Inside graph.as_default(), TensorFlow builds graph ops even with eager execution enabled.
     graph = tf.Graph()
     with graph.as_default():
         input_tensor = tf.compat.v1.placeholder(

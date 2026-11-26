@@ -24,6 +24,7 @@
 #include <scope_guard.hpp>
 #include <cmath>
 #include <cstdint>
+#include <initializer_list>
 #include <iostream>
 #include <optional>
 #include <vector>
@@ -40,17 +41,27 @@ TF_Operation* FinishOperation(TF_OperationDescription* desc, TF_Status* status) 
   return op;
 }
 
+// Starts a float operation. Inputs are added in order; the caller sets any extra attributes and finishes it.
+TF_OperationDescription* NewFloatOperation(TF_Graph* graph, const char* type, const char* name, std::initializer_list<TF_Output> inputs = {}) {
+  auto desc = TF_NewOperation(graph, type, name);
+  for (const auto& input : inputs) {
+    TF_AddInput(desc, input);
+  }
+  TF_SetAttrType(desc, "dtype", TF_FLOAT);
+  return desc;
+}
+
 TF_Operation* AddScalarConst(TF_Graph* graph, const char* name, float value, TF_Status* status) {
   const std::vector<std::int64_t> dims = {};
   const std::vector<float> values = {value};
   auto tensor = tf_utils::CreateTensor(dims, values);
   SCOPE_EXIT{ tf_utils::DeleteTensor(tensor); };
   if (tensor == nullptr) {
+    std::cout << "Failed to create const tensor: " << name << std::endl;
     return nullptr;
   }
 
-  auto desc = TF_NewOperation(graph, "Const", name);
-  TF_SetAttrType(desc, "dtype", TF_FLOAT);
+  auto desc = NewFloatOperation(graph, "Const", name);
   TF_SetAttrTensor(desc, "value", tensor, status);
   if (TF_GetCode(status) != TF_OK) {
     std::cout << "Failed to set const tensor: " << TF_Message(status) << std::endl;
@@ -60,47 +71,6 @@ TF_Operation* AddScalarConst(TF_Graph* graph, const char* name, float value, TF_
     TF_DeleteStatus(cleanup_status);
     return nullptr;
   }
-
-  return FinishOperation(desc, status);
-}
-
-TF_Operation* AddVariable(TF_Graph* graph, const char* name, TF_Status* status) {
-  auto desc = TF_NewOperation(graph, "VarHandleOp", name);
-  TF_SetAttrType(desc, "dtype", TF_FLOAT);
-  TF_SetAttrShape(desc, "shape", nullptr, 0);
-
-  return FinishOperation(desc, status);
-}
-
-TF_Operation* AddPlaceholder(TF_Graph* graph, const char* name, TF_DataType data_type, TF_Status* status) {
-  auto desc = TF_NewOperation(graph, "Placeholder", name);
-  TF_SetAttrType(desc, "dtype", data_type);
-
-  return FinishOperation(desc, status);
-}
-
-TF_Operation* AddAssign(TF_Graph* graph, const char* name, TF_Output variable, TF_Output value, TF_Status* status) {
-  auto desc = TF_NewOperation(graph, "AssignVariableOp", name);
-  TF_AddInput(desc, variable);
-  TF_AddInput(desc, value);
-  TF_SetAttrType(desc, "dtype", TF_FLOAT);
-
-  return FinishOperation(desc, status);
-}
-
-TF_Operation* AddAssignAdd(TF_Graph* graph, const char* name, TF_Output variable, TF_Output value, TF_Status* status) {
-  auto desc = TF_NewOperation(graph, "AssignAddVariableOp", name);
-  TF_AddInput(desc, variable);
-  TF_AddInput(desc, value);
-  TF_SetAttrType(desc, "dtype", TF_FLOAT);
-
-  return FinishOperation(desc, status);
-}
-
-TF_Operation* AddReadVariable(TF_Graph* graph, const char* name, TF_Output variable, TF_Status* status) {
-  auto desc = TF_NewOperation(graph, "ReadVariableOp", name);
-  TF_AddInput(desc, variable);
-  TF_SetAttrType(desc, "dtype", TF_FLOAT);
 
   return FinishOperation(desc, status);
 }
@@ -128,7 +98,7 @@ std::optional<float> ReadScalar(TF_Session* session, TF_Output output, TF_Status
     return std::nullopt;
   }
   if (values.size() != 1) {
-    std::cout << "Unexpected scalar output size" << std::endl;
+    std::cout << "Expected 1 scalar output value, got " << values.size() << std::endl;
     return std::nullopt;
   }
 
@@ -144,7 +114,9 @@ int main() {
   auto graph = TF_NewGraph();
   SCOPE_EXIT{ tf_utils::DeleteGraph(graph); };
 
-  auto variable = AddVariable(graph, "weight", status);
+  auto variable_desc = NewFloatOperation(graph, "VarHandleOp", "weight");
+  TF_SetAttrShape(variable_desc, "shape", nullptr, 0); // Scalar variable.
+  auto variable = FinishOperation(variable_desc, status);
   if (variable == nullptr) {
     return 1;
   }
@@ -154,29 +126,29 @@ int main() {
     return 2;
   }
 
-  auto delta = AddPlaceholder(graph, "delta", TF_FLOAT, status);
+  auto delta = FinishOperation(NewFloatOperation(graph, "Placeholder", "delta"), status);
   if (delta == nullptr) {
     return 3;
   }
 
-  auto init_op = AddAssign(graph, "init_weight", TF_Output{variable, 0}, TF_Output{initial_value, 0}, status);
+  auto init_op = FinishOperation(NewFloatOperation(graph, "AssignVariableOp", "init_weight", {{variable, 0}, {initial_value, 0}}), status);
   if (init_op == nullptr) {
     return 4;
   }
 
-  auto train_op = AddAssignAdd(graph, "train_step", TF_Output{variable, 0}, TF_Output{delta, 0}, status);
+  auto train_op = FinishOperation(NewFloatOperation(graph, "AssignAddVariableOp", "train_step", {{variable, 0}, {delta, 0}}), status);
   if (train_op == nullptr) {
     return 5;
   }
 
-  auto read_op = AddReadVariable(graph, "read_weight", TF_Output{variable, 0}, status);
+  auto read_op = FinishOperation(NewFloatOperation(graph, "ReadVariableOp", "read_weight", {{variable, 0}}), status);
   if (read_op == nullptr) {
     return 6;
   }
 
   auto session = tf_utils::CreateSession(graph, status);
   SCOPE_EXIT{ tf_utils::DeleteSession(session); };
-  if (session == nullptr || TF_GetCode(status) != TF_OK) {
+  if (session == nullptr) {
     std::cout << "Failed to create session: " << TF_Message(status) << std::endl;
     return 7;
   }
@@ -198,8 +170,11 @@ int main() {
   }
 
   const auto initial = ReadScalar(session, TF_Output{read_op, 0}, status);
-  if (!initial || !AlmostEqual(*initial, 0.0f)) {
-    std::cout << "Failed to verify initial value" << std::endl;
+  if (!initial) {
+    return 9;
+  }
+  if (!AlmostEqual(*initial, 0.0f)) {
+    std::cout << "Expected initial value 0, got " << *initial << std::endl;
     return 9;
   }
 
@@ -229,8 +204,11 @@ int main() {
   }
 
   const auto trained = ReadScalar(session, TF_Output{read_op, 0}, status);
-  if (!trained || !AlmostEqual(*trained, 4.5f)) {
-    std::cout << "Failed to verify trained value" << std::endl;
+  if (!trained) {
+    return 12;
+  }
+  if (!AlmostEqual(*trained, 4.5f)) {
+    std::cout << "Expected value 4.5 after 3 train steps, got " << *trained << std::endl;
     return 12;
   }
 

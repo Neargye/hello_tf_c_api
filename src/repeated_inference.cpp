@@ -38,25 +38,26 @@ int main() {
 
   const auto input = TF_Output{TF_GraphOperationByName(graph, "input_4"), 0};
   if (input.oper == nullptr) {
-    std::cout << "Failed to find input operation" << std::endl;
+    std::cout << "Failed to find input operation: input_4" << std::endl;
     return 2;
   }
 
   const auto output = TF_Output{TF_GraphOperationByName(graph, "output_node0"), 0};
   if (output.oper == nullptr) {
-    std::cout << "Failed to find output operation" << std::endl;
+    std::cout << "Failed to find output operation: output_node0" << std::endl;
     return 3;
   }
 
   auto session = tf_utils::CreateSession(graph, status);
   SCOPE_EXIT{ tf_utils::DeleteSession(session); };
-  if (session == nullptr || TF_GetCode(status) != TF_OK) {
+  if (session == nullptr) {
     std::cout << "Failed to create session: " << TF_Message(status) << std::endl;
     return 4;
   }
 
+  constexpr int iterations = 10;
   const std::vector<std::int64_t> input_dims = {1, 5, 12};
-  std::vector<float> input_values(60, 0.0f);
+  std::vector<float> input_values(1 * 5 * 12); // One value per element of input_dims.
   auto input_tensor = tf_utils::AllocateTensor(TF_FLOAT, input_dims);
   SCOPE_EXIT{ tf_utils::DeleteTensor(input_tensor); };
   if (input_tensor == nullptr) {
@@ -70,7 +71,7 @@ int main() {
 
   std::vector<TF_Tensor*> output_tensors(1, nullptr);
   std::vector<float> last_result;
-  for (int iteration = 0; iteration < 10; ++iteration) {
+  for (int iteration = 0; iteration < iterations; ++iteration) {
     for (std::size_t i = 0; i < input_values.size(); ++i) {
       input_values[i] = static_cast<float>(iteration) + static_cast<float>(i) / 100.0f;
     }
@@ -94,11 +95,11 @@ int main() {
     }
     if (last_result.size() != 4) {
       std::cout << "Expected 4 output values, got " << last_result.size() << std::endl;
-      return 8;
+      return 9;
     }
   }
 
-  std::cout << "Ran repeated inference 10 times" << std::endl;
+  std::cout << "Ran repeated inference " << iterations << " times" << std::endl;
   std::cout << "Last output values: " << last_result[0] << ", " << last_result[1] << ", " << last_result[2] << ", " << last_result[3] << std::endl;
 
   return 0;

@@ -38,7 +38,7 @@ int main() {
 
   auto input_op = TF_Output{TF_GraphOperationByName(graph, "input_4"), 0};
   if (input_op.oper == nullptr) {
-    std::cout << "Failed to find input operation" << std::endl;
+    std::cout << "Failed to find input operation: input_4" << std::endl;
     return 2;
   }
 
@@ -51,18 +51,17 @@ int main() {
     -0.4807833f, -0.3775733f, 0.1748378f, 0.7718275f, -0.4073670f, 0.0107582f, 0.0062978f, 0.9131795f, 0.7187147f, -0.0394935f, 0.1184392f, -0.6840039f,
   };
 
-
   auto input_tensor = tf_utils::CreateTensor(input_dims, input_vals);
   SCOPE_EXIT{ tf_utils::DeleteTensor(input_tensor); };
   if (input_tensor == nullptr) {
     std::cout << "Failed to create input tensor" << std::endl;
-    return 8;
+    return 3;
   }
 
   auto out_op = TF_Output{TF_GraphOperationByName(graph, "output_node0"), 0};
   if (out_op.oper == nullptr) {
-    std::cout << "Failed to find output operation" << std::endl;
-    return 3;
+    std::cout << "Failed to find output operation: output_node0" << std::endl;
+    return 4;
   }
 
   TF_Tensor* output_tensor = nullptr;
@@ -70,10 +69,9 @@ int main() {
 
   auto sess = tf_utils::CreateSession(graph, status);
   SCOPE_EXIT{ tf_utils::DeleteSession(sess); };
-
-  if (sess == nullptr || TF_GetCode(status) != TF_OK) {
+  if (sess == nullptr) {
     std::cout << "Failed to create session: " << TF_Message(status) << std::endl;
-    return 4;
+    return 5;
   }
 
   TF_SessionRun(sess,
@@ -87,17 +85,17 @@ int main() {
 
   if (TF_GetCode(status) != TF_OK) {
     std::cout << "Failed to run session: " << TF_Message(status) << std::endl;
-    return 5;
+    return 6;
   }
 
   std::vector<float> data;
   if (tf_utils::GetTensorData(output_tensor, data, status) != TF_OK) {
     std::cout << "Failed to read output tensor: " << TF_Message(status) << std::endl;
-    return 9;
+    return 7;
   }
   if (data.size() != 4) {
     std::cout << "Expected 4 output values, got " << data.size() << std::endl;
-    return 9;
+    return 8;
   }
 
   std::cout << "Output values: " << data[0] << ", " << data[1] << ", " << data[2] << ", " << data[3] << std::endl;

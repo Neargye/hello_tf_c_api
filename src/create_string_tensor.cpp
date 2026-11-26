@@ -27,64 +27,32 @@
 #include <string>
 #include <vector>
 
-namespace {
-
-int Run() {
-  const std::int64_t batch_size = 2;
-  const std::int64_t max_length = 3;
-  const std::vector<std::int64_t> dims = {batch_size, max_length};
-
-  const std::vector<std::string> owned_tokens = {
+int main() {
+  // Two rows of three strings, stored as TF_TString elements in row-major order.
+  const std::vector<std::int64_t> dims = {2, 3};
+  const std::vector<std::string> tokens = {
     "hello", "tensorflow", "c-api",
     "string", "tensor", "example",
   };
 
-  auto tensor = tf_utils::CreateStringTensor(dims, owned_tokens);
+  auto tensor = tf_utils::CreateStringTensor(dims, tokens);
   SCOPE_EXIT{ tf_utils::DeleteTensor(tensor); };
-
   if (tensor == nullptr) {
     std::cout << "Failed to create string tensor" << std::endl;
     return 1;
   }
 
-  if (TF_TensorType(tensor) != TF_STRING) {
-    std::cout << "Unexpected tensor type" << std::endl;
-    return 2;
-  }
-
-  if (TF_NumDims(tensor) != static_cast<int>(dims.size())) {
-    std::cout << "Unexpected number of dimensions" << std::endl;
-    return 3;
-  }
-
-  for (std::size_t i = 0; i < dims.size(); ++i) {
-    if (TF_Dim(tensor, static_cast<int>(i)) != dims[i]) {
-      std::cout << "Unexpected dimension size for dim: " << i << std::endl;
-      return 4;
-    }
-  }
-
-  if (TF_TensorByteSize(tensor) != owned_tokens.size() * sizeof(TF_TString)) {
-    std::cout << "Unexpected tensor byte size" << std::endl;
-    return 5;
-  }
-
-  if (TF_TensorData(tensor) == nullptr) {
-    std::cout << "String tensor data is null" << std::endl;
-    return 6;
-  }
-
   auto status = TF_NewStatus();
   SCOPE_EXIT{ TF_DeleteStatus(status); };
-  for (std::size_t i = 0; i < owned_tokens.size(); ++i) {
+  for (std::size_t i = 0; i < tokens.size(); ++i) {
     std::string value;
     if (tf_utils::GetStringTensorElement(tensor, i, value, status) != TF_OK) {
-      std::cout << "Failed to read string at " << i << ": " << TF_Message(status) << std::endl;
-      return 7;
+      std::cout << "Failed to read string element " << i << ": " << TF_Message(status) << std::endl;
+      return 2;
     }
-    if (value != owned_tokens[i]) {
-      std::cout << "Element: " << i << " does not match" << std::endl;
-      return 7;
+    if (value != tokens[i]) {
+      std::cout << "Expected element " << i << " to be \"" << tokens[i] << "\", got \"" << value << "\"" << std::endl;
+      return 3;
     }
 
     std::cout << "Element " << i << ": " << value << " (len = " << value.size() << ")" << std::endl;
@@ -93,10 +61,4 @@ int Run() {
   std::cout << "Created string tensor successfully" << std::endl;
 
   return 0;
-}
-
-} // namespace
-
-int main() {
-  return Run();
 }

@@ -64,7 +64,7 @@ bool PrintOpOutputs(TF_Graph* graph, TF_Operation* op, TF_Status* status) {
     for (std::size_t j = 0; j < dims->size(); ++j) {
       std::cout << (*dims)[j];
       if (j + 1 < dims->size()) {
-        std::cout << ",";
+        std::cout << ", ";
       }
     }
     std::cout << "]" << std::endl;
@@ -75,16 +75,14 @@ bool PrintOpOutputs(TF_Graph* graph, TF_Operation* op, TF_Status* status) {
 bool PrintOps(TF_Graph* graph, TF_Status* status) {
   TF_Operation* op;
   std::size_t pos = 0;
+  std::size_t index = 0;
 
   while ((op = TF_GraphNextOperation(graph, &pos)) != nullptr) {
     auto name = TF_OperationName(op);
     auto type = TF_OperationOpType(op);
     auto device = TF_OperationDevice(op);
 
-    auto num_outputs = TF_OperationNumOutputs(op);
-    auto num_inputs = TF_OperationNumInputs(op);
-
-    std::cout << pos << ": " << name << " type: " << type << " device: " << device << " number of inputs: " << num_inputs << " number of outputs: " << num_outputs << std::endl;
+    std::cout << index++ << ": " << name << " type: " << type << " device: " << device << std::endl;
 
     PrintOpInputs(op);
     if (!PrintOpOutputs(graph, op, status)) {

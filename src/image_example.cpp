@@ -22,26 +22,12 @@
 
 #include "tf_utils.hpp"
 #include <scope_guard.hpp>
-#include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <iostream>
 #include <vector>
 
 namespace {
-
-TF_Tensor* CreateScalarFloatTensor(float value) {
-  auto tensor = TF_AllocateTensor(TF_FLOAT, nullptr, 0, sizeof(float));
-  if (tensor == nullptr || TF_TensorData(tensor) == nullptr) {
-    tf_utils::DeleteTensor(tensor);
-    return nullptr;
-  }
-
-  std::memcpy(TF_TensorData(tensor), &value, sizeof(value));
-
-  return tensor;
-}
 
 TF_Operation* FinishOperation(TF_OperationDescription* desc, TF_Status* status) {
   auto op = TF_FinishOperation(desc, status);
@@ -65,13 +51,14 @@ TF_Operation* AddCastToFloat(TF_Graph* graph, TF_Output input, TF_Status* status
   TF_AddInput(desc, input);
   TF_SetAttrType(desc, "SrcT", TF_UINT8);
   TF_SetAttrType(desc, "DstT", TF_FLOAT);
-  TF_SetAttrBool(desc, "Truncate", static_cast<unsigned char>(0));
 
   return FinishOperation(desc, status);
 }
 
 TF_Operation* AddScalarConst(TF_Graph* graph, const char* name, float value, TF_Status* status) {
-  auto tensor = CreateScalarFloatTensor(value);
+  const std::vector<std::int64_t> dims = {};
+  const std::vector<float> values = {value};
+  auto tensor = tf_utils::CreateTensor(dims, values);
   SCOPE_EXIT{ tf_utils::DeleteTensor(tensor); };
   if (tensor == nullptr) {
     return nullptr;
@@ -96,14 +83,6 @@ TF_Operation* AddMul(TF_Graph* graph, const char* name, TF_Output lhs, TF_Output
   auto desc = TF_NewOperation(graph, "Mul", name);
   TF_AddInput(desc, lhs);
   TF_AddInput(desc, rhs);
-  TF_SetAttrType(desc, "T", TF_FLOAT);
-
-  return FinishOperation(desc, status);
-}
-
-TF_Operation* AddIdentity(TF_Graph* graph, const char* name, TF_Output input, TF_Status* status) {
-  auto desc = TF_NewOperation(graph, "Identity", name);
-  TF_AddInput(desc, input);
   TF_SetAttrType(desc, "T", TF_FLOAT);
 
   return FinishOperation(desc, status);
@@ -145,28 +124,23 @@ int main() {
     return 3;
   }
 
-  auto normalized = AddMul(graph, "normalized", TF_Output{cast, 0}, TF_Output{scale, 0}, status);
-  if (normalized == nullptr) {
-    return 4;
-  }
-
-  auto output = AddIdentity(graph, "output_image", TF_Output{normalized, 0}, status);
+  auto output = AddMul(graph, "output_image", TF_Output{cast, 0}, TF_Output{scale, 0}, status);
   if (output == nullptr) {
-    return 5;
+    return 4;
   }
 
   auto input_tensor = tf_utils::CreateTensor(image_dims, pixels);
   SCOPE_EXIT{ tf_utils::DeleteTensor(input_tensor); };
   if (input_tensor == nullptr) {
     std::cout << "Failed to create image tensor" << std::endl;
-    return 6;
+    return 5;
   }
 
   auto session = tf_utils::CreateSession(graph, status);
   SCOPE_EXIT{ tf_utils::DeleteSession(session); };
-  if (session == nullptr || TF_GetCode(status) != TF_OK) {
+  if (session == nullptr) {
     std::cout << "Failed to create session: " << TF_Message(status) << std::endl;
-    return 7;
+    return 6;
   }
 
   const std::vector<TF_Output> inputs = {TF_Output{input, 0}};
@@ -178,23 +152,23 @@ int main() {
   auto code = tf_utils::RunSession(session, inputs, input_tensors, outputs, output_tensors, status);
   if (code != TF_OK) {
     std::cout << "Failed to run session: " << TF_Message(status) << std::endl;
-    return 8;
+    return 7;
   }
 
   std::vector<float> result;
   if (tf_utils::GetTensorData(output_tensors[0], result, status) != TF_OK) {
     std::cout << "Failed to read output tensor: " << TF_Message(status) << std::endl;
-    return 9;
+    return 8;
   }
   if (result.size() != pixels.size()) {
-    std::cout << "Unexpected output image size" << std::endl;
+    std::cout << "Unexpected output image size: expected " << pixels.size() << " values, got " << result.size() << std::endl;
     return 9;
   }
 
   for (std::size_t i = 0; i < pixels.size(); ++i) {
     const auto expected = static_cast<float>(pixels[i]) / 255.0f;
     if (!AlmostEqual(result[i], expected)) {
-      std::cout << "Unexpected normalized value for pixel element: " << i << std::endl;
+      std::cout << "Unexpected normalized value for pixel element " << i << ": expected " << expected << ", got " << result[i] << std::endl;
       return 10;
     }
   }

@@ -21,7 +21,11 @@ python tools/create_example_graph.py
 
 This creates a replacement graph with the same input/output interface. It returns the input mean multiplied by 1, 2, 3, and 4; it does **not** reproduce the bundled model's values. The default output is `build/generated-model/graph.pb`. Pass `--output PATH` to choose another destination.
 
-To try it, run the built example from `build/generated-model`: `../Release/repeated_inference.exe` on Windows or `../repeated_inference` on Linux/macOS.
+To try it, run the built example from `build/generated-model`: `../Release/repeated_inference.exe` on Windows or `../repeated_inference` on Linux/macOS. The last iteration feeds `9 + i / 100` for element `i`, so it prints:
+
+```text
+Last output values: 9.295, 18.59, 27.885, 37.18
+```
 
 ## Your own model
 

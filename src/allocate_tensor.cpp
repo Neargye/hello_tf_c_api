@@ -20,14 +20,9 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE  OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-#if defined(_MSC_VER) && !defined(COMPILER_MSVC)
-#  define COMPILER_MSVC // Set MSVC visibility of exported symbols in the shared library.
-#endif
-
 #if defined(_MSC_VER)
 #  pragma warning(push)
-#  pragma warning(disable : 4996)
-#  pragma warning(disable : 4190)
+#  pragma warning(disable : 4190) // c_api.h declares TF_NewWhile with C linkage and a C++ return type.
 #endif
 
 #include <tensorflow/c/c_api.h> // TensorFlow C API header.
@@ -43,50 +38,45 @@ int main() {
   const auto data_size = data.size() * sizeof(float);
 
   auto tensor = TF_AllocateTensor(TF_FLOAT, dims.data(), static_cast<int>(dims.size()), data_size);
-  SCOPE_EXIT{ TF_DeleteTensor(tensor); };
-
   if (tensor == nullptr) {
-    std::cout << "Failed to create tensor" << std::endl;
+    std::cout << "Failed to allocate tensor" << std::endl;
     return 1;
   }
+  SCOPE_EXIT{ TF_DeleteTensor(tensor); };
 
   if (TF_TensorType(tensor) != TF_FLOAT) {
-    std::cout << "Unexpected tensor type" << std::endl;
+    std::cout << "Expected tensor type " << TF_FLOAT << " (TF_FLOAT), got " << TF_TensorType(tensor) << std::endl;
     return 2;
   }
 
   if (TF_NumDims(tensor) != static_cast<int>(dims.size())) {
-    std::cout << "Unexpected number of dimensions" << std::endl;
+    std::cout << "Expected " << dims.size() << " dimensions, got " << TF_NumDims(tensor) << std::endl;
     return 3;
   }
 
   for (std::size_t i = 0; i < dims.size(); ++i) {
     if (TF_Dim(tensor, static_cast<int>(i)) != dims[i]) {
-      std::cout << "Unexpected dimension size for dim: " << i << std::endl;
+      std::cout << "Expected dimension " << i << " to be " << dims[i] << ", got " << TF_Dim(tensor, static_cast<int>(i)) << std::endl;
       return 4;
     }
   }
 
   if (TF_TensorElementCount(tensor) != static_cast<std::int64_t>(data.size()) || TF_TensorByteSize(tensor) != data_size) {
-    std::cout << "Tensor shape and data size do not match" << std::endl;
+    std::cout << "Expected " << data.size() << " elements in " << data_size << " bytes, got "
+              << TF_TensorElementCount(tensor) << " elements in " << TF_TensorByteSize(tensor) << " bytes" << std::endl;
     return 5;
   }
 
   auto tensor_data = static_cast<float*>(TF_TensorData(tensor));
-
   if (tensor_data == nullptr) {
-    std::cout << "Tensor data is null" << std::endl;
+    std::cout << "Expected tensor storage, got null data" << std::endl;
     return 6;
   }
 
+  // TF_AllocateTensor leaves the contents uninitialized; fill them before running a graph.
   std::memcpy(tensor_data, data.data(), data_size);
-  for (std::size_t i = 0; i < data.size(); ++i) {
-    if (tensor_data[i] != data[i]) {
-      std::cout << "Element: " << i << " does not match" << std::endl;
-      return 7;
-    }
-  }
 
+  std::cout << "Tensor values: " << tensor_data[0] << ", " << tensor_data[1] << ", " << tensor_data[2] << ", " << tensor_data[3] << std::endl;
   std::cout << "Allocated tensor successfully" << std::endl;
 
   return 0;

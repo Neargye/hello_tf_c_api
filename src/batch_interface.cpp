@@ -53,28 +53,26 @@ int main() {
     -0.5808300f, -0.3774327f, 0.1748246f, 0.7718700f, -0.4070232f, 0.0109549f, 0.0059128f, 0.9133330f, 0.7188759f, -0.0398740f, 0.1181437f, -0.6838635f,
   };
 
-  std::vector<float> input_vals_batch;
-  input_vals_batch.reserve(input_vals_1.size() + input_vals_2.size());
-  input_vals_batch.insert(input_vals_batch.end(), input_vals_1.begin(), input_vals_1.end());
+  auto input_vals_batch = input_vals_1;
   input_vals_batch.insert(input_vals_batch.end(), input_vals_2.begin(), input_vals_2.end());
 
   const std::vector<TF_Output> input_ops = {{TF_GraphOperationByName(graph, "input_4"), 0}};
   if (input_ops[0].oper == nullptr) {
-    std::cout << "Failed to find input operation" << std::endl;
-    return 3;
+    std::cout << "Failed to find input operation: input_4" << std::endl;
+    return 2;
   }
 
   std::vector<TF_Tensor*> input_tensors = {tf_utils::CreateTensor(input_dims, input_vals_batch)};
   SCOPE_EXIT{ tf_utils::DeleteTensors(input_tensors); };
   if (input_tensors[0] == nullptr) {
     std::cout << "Failed to create input tensor" << std::endl;
-    return 4;
+    return 3;
   }
 
   const std::vector<TF_Output> out_ops = {{TF_GraphOperationByName(graph, "output_node0"), 0}};
   if (out_ops[0].oper == nullptr) {
-    std::cout << "Failed to find output operation" << std::endl;
-    return 5;
+    std::cout << "Failed to find output operation: output_node0" << std::endl;
+    return 4;
   }
 
   std::vector<TF_Tensor*> output_tensors = {nullptr};
@@ -84,13 +82,13 @@ int main() {
   SCOPE_EXIT{ tf_utils::DeleteSession(session); };
   if (session == nullptr) {
     std::cout << "Failed to create session: " << TF_Message(status) << std::endl;
-    return 2;
+    return 5;
   }
 
   const auto code = tf_utils::RunSession(session, input_ops, input_tensors, out_ops, output_tensors, status);
   if (code != TF_OK) {
     std::cout << "Failed to run session: " << TF_Message(status) << std::endl;
-    return code;
+    return 6;
   }
 
   auto* output_tensor = output_tensors[0];
@@ -101,13 +99,13 @@ int main() {
       std::cout << (i == 0 ? "" : ", ") << TF_Dim(output_tensor, i);
     }
     std::cout << "]" << std::endl;
-    return 6;
+    return 7;
   }
 
   std::vector<float> result;
   if (tf_utils::GetTensorData(output_tensor, result, status) != TF_OK) {
     std::cout << "Failed to read output tensor: " << TF_Message(status) << std::endl;
-    return 6;
+    return 8;
   }
   std::cout << "Batch size: " << TF_Dim(output_tensor, 0) << std::endl;
   std::cout << "Output values 1: " << result[0] << ", " << result[1] << ", " << result[2] << ", " << result[3] << std::endl;

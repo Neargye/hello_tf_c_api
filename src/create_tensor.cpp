@@ -20,14 +20,9 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE  OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-#if defined(_MSC_VER) && !defined(COMPILER_MSVC)
-#  define COMPILER_MSVC // Set MSVC visibility of exported symbols in the shared library.
-#endif
-
 #if defined(_MSC_VER)
 #  pragma warning(push)
-#  pragma warning(disable : 4996)
-#  pragma warning(disable : 4190)
+#  pragma warning(disable : 4190) // c_api.h declares TF_NewWhile with C linkage and a C++ return type.
 #  pragma warning(disable : 4324) // Matrix is padded to its alignment on purpose.
 #endif
 
@@ -74,42 +69,38 @@ int main() {
   SCOPE_EXIT{ TF_DeleteTensor(tensor); };
 
   if (TF_TensorData(tensor) != buffer || deallocated) {
-    std::cout << "TensorFlow copied the buffer instead of using it" << std::endl;
-    return 8;
-  }
-
-  if (TF_TensorType(tensor) != TF_FLOAT) {
-    std::cout << "Unexpected tensor type" << std::endl;
+    std::cout << "Expected TensorFlow to use the buffer in place, got a copy" << std::endl;
     return 2;
   }
 
-  if (TF_NumDims(tensor) != static_cast<int>(dims.size())) {
-    std::cout << "Unexpected number of dimensions" << std::endl;
+  if (TF_TensorType(tensor) != TF_FLOAT) {
+    std::cout << "Expected tensor type " << TF_FLOAT << " (TF_FLOAT), got " << TF_TensorType(tensor) << std::endl;
     return 3;
+  }
+
+  if (TF_NumDims(tensor) != static_cast<int>(dims.size())) {
+    std::cout << "Expected " << dims.size() << " dimensions, got " << TF_NumDims(tensor) << std::endl;
+    return 4;
   }
 
   for (std::size_t i = 0; i < dims.size(); ++i) {
     if (TF_Dim(tensor, static_cast<int>(i)) != dims[i]) {
-      std::cout << "Unexpected dimension size for dim: " << i << std::endl;
-      return 4;
+      std::cout << "Expected dimension " << i << " to be " << dims[i] << ", got " << TF_Dim(tensor, static_cast<int>(i)) << std::endl;
+      return 5;
     }
   }
 
   if (TF_TensorElementCount(tensor) != static_cast<std::int64_t>(vals.size()) || TF_TensorByteSize(tensor) != data_size) {
-    std::cout << "Tensor shape and data size do not match" << std::endl;
-    return 5;
-  }
-
-  auto tensor_data = static_cast<float*>(TF_TensorData(tensor));
-
-  if (tensor_data == nullptr) {
-    std::cout << "Tensor data is null" << std::endl;
+    std::cout << "Expected " << vals.size() << " elements in " << data_size << " bytes, got "
+              << TF_TensorElementCount(tensor) << " elements in " << TF_TensorByteSize(tensor) << " bytes" << std::endl;
     return 6;
   }
 
+  // The tensor data is the buffer checked above, so it is not null.
+  const auto tensor_data = static_cast<const float*>(TF_TensorData(tensor));
   for (std::size_t i = 0; i < vals.size(); ++i) {
     if (tensor_data[i] != vals[i]) {
-      std::cout << "Element: " << i << " does not match" << std::endl;
+      std::cout << "Expected element " << i << " to be " << vals[i] << ", got " << tensor_data[i] << std::endl;
       return 7;
     }
   }

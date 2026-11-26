@@ -20,48 +20,28 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE  OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-#if defined(_MSC_VER) && !defined(COMPILER_MSVC)
-#  define COMPILER_MSVC // Set MSVC visibility of exported symbols in the shared library.
-#endif
-
 #if defined(_MSC_VER)
 #  pragma warning(push)
-#  pragma warning(disable : 4190)
+#  pragma warning(disable : 4190) // c_api.h declares TF_NewWhile with C linkage and a C++ return type.
 #endif
 
 #include <tensorflow/c/c_api.h> // TensorFlow C API header.
 #include <scope_guard.hpp>
-#include <cstdint>
-#include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <limits>
-#include <memory>
-#include <new>
-#include <system_error>
+#include <iterator>
+#include <string>
 
 int main() {
-  std::error_code error;
-  if (!std::filesystem::is_regular_file("graph.pb", error)) {
-    std::cout << "Cannot open graph.pb as a regular file" << std::endl;
-    return 1;
-  }
-  std::ifstream file("graph.pb", std::ios::binary | std::ios::ate);
-  const std::streamoff length = file.tellg();
-  if (length <= 0 || static_cast<std::uintmax_t>(length) > (std::numeric_limits<std::size_t>::max)() ||
-      length > (std::numeric_limits<std::streamsize>::max)()) {
-    std::cout << "Cannot read graph.pb or its size is invalid" << std::endl;
-    return 1;
-  }
-  const auto size = static_cast<std::size_t>(length);
-  std::unique_ptr<char[]> bytes(new (std::nothrow) char[size]);
-  if (!bytes || !file.seekg(0) || !file.read(bytes.get(), static_cast<std::streamsize>(size))) {
-    std::cout << "Failed to read graph.pb" << std::endl;
+  std::ifstream file("graph.pb", std::ios::binary);
+  const std::string bytes{std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
+  if (bytes.empty()) {
+    std::cout << "Cannot read graph.pb" << std::endl;
     return 1;
   }
 
   // Import borrows the bytes for the duration of the call.
-  const TF_Buffer buffer{bytes.get(), size, nullptr};
+  const TF_Buffer buffer{bytes.data(), bytes.size(), nullptr};
   auto status = TF_NewStatus();
   SCOPE_EXIT{ TF_DeleteStatus(status); };
   auto graph = TF_NewGraph();

@@ -67,17 +67,17 @@ bool PrintOutputs(TF_Graph* graph, TF_Operation* op, TF_Status* status) {
   return true;
 }
 
-bool PrintTensorInfo(TF_Graph* graph, const char* layer_name, TF_Status* status) {
-  auto op = TF_GraphOperationByName(graph, layer_name);
+bool PrintOperationInfo(TF_Graph* graph, const char* op_name, TF_Status* status) {
+  auto op = TF_GraphOperationByName(graph, op_name);
 
   if (op == nullptr) {
-    std::cout << "Could not find operation: " << layer_name << std::endl;
+    std::cout << "Could not find operation: " << op_name << std::endl;
     return false;
   }
 
   auto num_inputs = TF_OperationNumInputs(op);
   auto num_outputs = TF_OperationNumOutputs(op);
-  std::cout << "Tensor: " << layer_name << " inputs: " << num_inputs << " outputs: " << num_outputs << std::endl;
+  std::cout << "Operation: " << op_name << " inputs: " << num_inputs << " outputs: " << num_outputs << std::endl;
 
   PrintInputs(op);
 
@@ -94,10 +94,10 @@ int main() {
     return 1;
   }
 
-  if (!PrintTensorInfo(graph, "input_4", status)) {
+  if (!PrintOperationInfo(graph, "input_4", status)) {
     return 2;
   }
   std::cout << std::endl;
 
-  return PrintTensorInfo(graph, "output_node0", status) ? 0 : 2;
+  return PrintOperationInfo(graph, "output_node0", status) ? 0 : 3;
 }
