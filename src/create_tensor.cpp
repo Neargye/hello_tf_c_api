@@ -28,19 +28,28 @@
 #  pragma warning(push)
 #  pragma warning(disable : 4996)
 #  pragma warning(disable : 4190)
+#  pragma warning(disable : 4324) // Matrix is padded to its alignment on purpose.
 #endif
 
 #include <tensorflow/c/c_api.h> // TensorFlow C API header.
 #include <scope_guard.hpp>
 #include <algorithm>
 #include <cstdint>
-#include <cstdlib>
 #include <iostream>
 #include <memory>
 #include <vector>
 
+static bool deallocated = false;
+
+// TF_NewTensor uses a buffer in place only when it meets TF_TensorDefaultAlignment() (64 bytes on x86-64).
+// With weaker alignment, it copies the data and calls the deallocator immediately.
+struct alignas(64) Matrix {
+  float values[4];
+};
+
 static void DeallocateTensor(void* data, std::size_t, void*) {
-  std::free(data);
+  delete static_cast<Matrix*>(data);
+  deallocated = true;
   std::cout << "Deallocated tensor" << std::endl;
 }
 
@@ -49,14 +58,10 @@ int main() {
   const std::vector<float> vals = {1.0f, 2.0f, 3.0f, 4.0f};
   const auto data_size = vals.size() * sizeof(float);
 
-  std::unique_ptr<float, decltype(&std::free)> data(static_cast<float*>(std::malloc(data_size)), &std::free);
-  if (data == nullptr) {
-    std::cout << "Failed to allocate tensor data" << std::endl;
-    return 1;
-  }
+  auto data = std::make_unique<Matrix>();
+  std::copy(vals.begin(), vals.end(), data->values);
 
-  std::copy(vals.begin(), vals.end(), data.get());
-
+  auto* buffer = data->values;
   auto tensor = TF_NewTensor(TF_FLOAT,
                             dims.data(), static_cast<int>(dims.size()),
                             data.release(), data_size, // TensorFlow owns the buffer even on failure.
@@ -67,6 +72,11 @@ int main() {
     return 1;
   }
   SCOPE_EXIT{ TF_DeleteTensor(tensor); };
+
+  if (TF_TensorData(tensor) != buffer || deallocated) {
+    std::cout << "TensorFlow copied the buffer instead of using it" << std::endl;
+    return 8;
+  }
 
   if (TF_TensorType(tensor) != TF_FLOAT) {
     std::cout << "Unexpected tensor type" << std::endl;
