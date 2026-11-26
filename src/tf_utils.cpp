@@ -20,9 +20,10 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE  OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+
 #include "tf_utils.hpp"
 #include <scope_guard.hpp>
-#include <array>
+#include <algorithm>
 #include <cerrno>
 #include <cmath>
 #include <cstdint>
@@ -32,6 +33,7 @@
 #include <limits>
 #include <memory>
 #include <new>
+#include <string>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -40,61 +42,38 @@ namespace tf_utils {
 
 namespace {
 
-struct StringTensorDeallocatorArg {
-  std::size_t size;
-};
+using StatusPtr = std::unique_ptr<TF_Status, decltype(&TF_DeleteStatus)>;
 
-struct StringTensorStorage {
-  explicit StringTensorStorage(std::size_t size) : data(new TF_TString[size]) {}
-
-  ~StringTensorStorage() {
-    if (data == nullptr) {
-      return;
-    }
-    for (std::size_t i = 0; i < initialized; ++i) {
-      TF_StringDealloc(&data[i]);
-    }
-    delete[] data;
+// Points status at a temporary when the caller passed nullptr. The temporary lives as long as the returned owner.
+StatusPtr UseOrCreateStatus(TF_Status*& status) {
+  StatusPtr owned(status == nullptr ? TF_NewStatus() : nullptr, &TF_DeleteStatus);
+  if (owned != nullptr) {
+    status = owned.get();
   }
-
-  TF_TString* get() const {
-    return data;
-  }
-
-  void mark_initialized() {
-    ++initialized;
-  }
-
-  TF_TString* release() {
-    auto* released = data;
-    data = nullptr;
-    initialized = 0;
-    return released;
-  }
-
-  TF_TString* data;
-  std::size_t initialized = 0;
-};
-
-static void DeallocateStringTensor(void* data, size_t, void* arg) {
-  auto strings = static_cast<TF_TString*>(data);
-  auto deallocator_arg = static_cast<StringTensorDeallocatorArg*>(arg);
-
-  if (strings != nullptr && deallocator_arg != nullptr) {
-    for (std::size_t i = 0; i < deallocator_arg->size; ++i) {
-      TF_StringDealloc(&strings[i]);
-    }
-  }
-
-  delete[] strings;
-  delete deallocator_arg;
+  return owned;
 }
 
-static bool ShapeElementCount(const std::int64_t* dims, std::size_t num_dims, std::size_t& count) {
+void SetStatus(TF_Status* status, TF_Code code, const char* message) {
+  if (status != nullptr) {
+    TF_SetStatus(status, code, message);
+  }
+}
+
+TF_Code Fail(TF_Status* status, TF_Code code, const char* message) {
+  SetStatus(status, code, message);
+  return code;
+}
+
+TF_Code InvalidArgument(TF_Status* status, const char* message) {
+  return Fail(status, TF_INVALID_ARGUMENT, message);
+}
+
+bool ShapeElementCount(const std::int64_t* dims, std::size_t num_dims, std::size_t& count) {
   // TensorShape uses an 8-bit rank (255 is reserved) and an int64_t element count.
+  // The count must also fit size_t so that it can size a host buffer.
   constexpr std::size_t max_rank = 254;
-  constexpr auto max_tensor_elements = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
-  constexpr auto max_buffer_elements = std::numeric_limits<std::size_t>::max();
+  constexpr std::uint64_t max_elements = (std::min)(static_cast<std::uint64_t>((std::numeric_limits<std::int64_t>::max)()),
+                                                    static_cast<std::uint64_t>((std::numeric_limits<std::size_t>::max)()));
   if (num_dims > max_rank || (dims == nullptr && num_dims != 0)) {
     return false;
   }
@@ -105,7 +84,7 @@ static bool ShapeElementCount(const std::int64_t* dims, std::size_t num_dims, st
       return false;
     }
     const auto dim = static_cast<std::uint64_t>(dims[i]);
-    if (dim != 0 && (count > max_tensor_elements / dim || count > max_buffer_elements / dim)) {
+    if (dim != 0 && count > max_elements / dim) {
       return false;
     }
     count *= static_cast<std::size_t>(dim);
@@ -114,87 +93,7 @@ static bool ShapeElementCount(const std::int64_t* dims, std::size_t num_dims, st
   return true;
 }
 
-static bool FitsTensorFlowIntParameter(std::size_t value) {
-  return value <= static_cast<std::size_t>(std::numeric_limits<int>::max());
-}
-
-static void SetStatus(TF_Status* status, TF_Code code, const char* message) {
-  if (status != nullptr) {
-    TF_SetStatus(status, code, message);
-  }
-}
-
-static TF_Code InvalidArgument(TF_Status* status, const char* message) {
-  SetStatus(status, TF_INVALID_ARGUMENT, message);
-  return TF_INVALID_ARGUMENT;
-}
-
-static bool IsValidOutput(const TF_Output& output) {
-  return output.oper != nullptr && output.index >= 0 && output.index < TF_OperationNumOutputs(output.oper);
-}
-
-static void StoreLittleEndianDouble(double value, std::array<std::uint8_t, sizeof(double)>& output) {
-  static_assert(sizeof(double) == sizeof(std::uint64_t), "Unexpected double size.");
-  static_assert(std::numeric_limits<double>::is_iec559, "CreateSessionOptions requires IEEE 754 doubles.");
-
-  std::uint64_t raw = 0;
-  std::memcpy(&raw, &value, sizeof(raw));
-  for (std::size_t i = 0; i < output.size(); ++i) {
-    output[i] = static_cast<std::uint8_t>((raw >> (i * 8)) & 0xffu);
-  }
-}
-
-enum class ProtobufWireType : std::uint32_t {
-  Varint = 0,
-  Fixed64 = 1,
-  LengthDelimited = 2,
-};
-
-static void AppendProtobufVarint(std::uint32_t value, std::vector<std::uint8_t>& output) {
-  while (value >= 0x80u) {
-    output.push_back(static_cast<std::uint8_t>((value & 0x7fu) | 0x80u));
-    value >>= 7u;
-  }
-  output.push_back(static_cast<std::uint8_t>(value));
-}
-
-static void AppendProtobufKey(std::uint32_t field_number, ProtobufWireType wire_type, std::vector<std::uint8_t>& output) {
-  AppendProtobufVarint((field_number << 3u) | static_cast<std::uint32_t>(wire_type), output);
-}
-
-static void AppendProtobufInt32Field(std::uint32_t field_number, std::int32_t value, std::vector<std::uint8_t>& output) {
-  AppendProtobufKey(field_number, ProtobufWireType::Varint, output);
-  AppendProtobufVarint(static_cast<std::uint32_t>(value), output);
-}
-
-static void AppendProtobufBoolField(std::uint32_t field_number, bool value, std::vector<std::uint8_t>& output) {
-  AppendProtobufKey(field_number, ProtobufWireType::Varint, output);
-  output.push_back(value ? std::uint8_t{1} : std::uint8_t{0});
-}
-
-static void AppendProtobufFixed64Field(std::uint32_t field_number, const std::array<std::uint8_t, sizeof(double)>& value, std::vector<std::uint8_t>& output) {
-  AppendProtobufKey(field_number, ProtobufWireType::Fixed64, output);
-  output.insert(output.end(), value.begin(), value.end());
-}
-
-static void AppendProtobufMessageField(std::uint32_t field_number, const std::vector<std::uint8_t>& message, std::vector<std::uint8_t>& output) {
-  AppendProtobufKey(field_number, ProtobufWireType::LengthDelimited, output);
-  AppendProtobufVarint(static_cast<std::uint32_t>(message.size()), output);
-  output.insert(output.end(), message.begin(), message.end());
-}
-
-static void CleanupSessionAfterCloseFailure(TF_Session* session) {
-  auto cleanup_status = TF_NewStatus();
-  if (cleanup_status == nullptr) {
-    return;
-  }
-
-  // TF_DeleteSession releases local resources even when closing failed.
-  TF_DeleteSession(session, cleanup_status);
-  TF_DeleteStatus(cleanup_status);
-}
-
-static bool ExpectedTensorByteSize(TF_DataType data_type, const std::int64_t* dims, std::size_t num_dims, std::size_t& byte_size) {
+bool ExpectedTensorByteSize(TF_DataType data_type, const std::int64_t* dims, std::size_t num_dims, std::size_t& byte_size) {
   std::size_t element_count = 0;
   if (!ShapeElementCount(dims, num_dims, element_count)) {
     return false;
@@ -212,45 +111,55 @@ static bool ExpectedTensorByteSize(TF_DataType data_type, const std::int64_t* di
   return true;
 }
 
+bool FitsTensorFlowIntParameter(std::size_t value) {
+  return value <= static_cast<std::size_t>(std::numeric_limits<int>::max());
+}
+
+bool IsValidOutput(const TF_Output& output) {
+  return output.oper != nullptr && output.index >= 0 && output.index < TF_OperationNumOutputs(output.oper);
+}
+
+// TF_NewTensor passes the original byte length back, which gives the element count.
+void DeallocateStringTensor(void* data, std::size_t len, void*) {
+  auto* strings = static_cast<TF_TString*>(data);
+  for (std::size_t i = 0; i < len / sizeof(TF_TString); ++i) {
+    TF_StringDealloc(&strings[i]);
+  }
+  delete[] strings;
+}
+
 template <typename GetString>
 TF_Tensor* CreateStringTensorImpl(const std::int64_t* dims, std::size_t num_dims, std::size_t num_strings, GetString get_string) {
-  if (!FitsTensorFlowIntParameter(num_dims) || num_strings > std::numeric_limits<std::size_t>::max() / sizeof(TF_TString)) {
-    return nullptr;
-  }
-
   std::size_t element_count = 0;
   if (!ShapeElementCount(dims, num_dims, element_count) || element_count != num_strings) {
     return nullptr;
   }
 
-  StringTensorStorage storage(num_strings);
+  // Nothing between this allocation and TF_NewTensor throws, so every element is initialized before the hand-off.
+  std::unique_ptr<TF_TString[]> strings(new TF_TString[num_strings]);
   for (std::size_t i = 0; i < num_strings; ++i) {
-    auto* data = storage.get();
-    const auto str = get_string(i);
-    const auto* str_data = str.empty() ? "" : str.data();
-    TF_StringInit(&data[i]);
-    storage.mark_initialized();
-    TF_StringCopy(&data[i], str_data, str.size());
+    const std::string_view str = get_string(i);
+    TF_StringInit(&strings[i]);
+    TF_StringCopy(&strings[i], str.empty() ? "" : str.data(), str.size());
   }
 
-  auto deallocator_arg = std::make_unique<StringTensorDeallocatorArg>(StringTensorDeallocatorArg{num_strings});
-  // TF_NewTensor owns both arguments, including when it returns nullptr.
+  // TF_NewTensor owns the strings from here and invokes DeallocateStringTensor, including when it returns nullptr.
   return TF_NewTensor(TF_STRING,
                       dims, static_cast<int>(num_dims),
-                      storage.release(), num_strings * sizeof(TF_TString),
-                      &DeallocateStringTensor, deallocator_arg.release());
+                      strings.release(), num_strings * sizeof(TF_TString),
+                      &DeallocateStringTensor, nullptr);
 }
 
-static std::unique_ptr<char[]> ReadGraphFile(const char* path, std::size_t& byte_count, TF_Status* status) {
+std::unique_ptr<char[]> ReadGraphFile(const char* path, std::size_t& byte_count, TF_Status* status) {
   std::error_code error;
   const auto info = std::filesystem::status(path, error);
   if (!std::filesystem::is_regular_file(info)) {
     if (info.type() == std::filesystem::file_type::not_found) {
-      TF_SetStatus(status, TF_NOT_FOUND, "Graph file not found.");
+      TF_SetStatus(status, TF_NOT_FOUND, ("Graph file not found: " + std::string(path)).c_str());
     } else if (error) {
-      TF_SetStatus(status, error == std::errc::permission_denied ? TF_PERMISSION_DENIED : TF_UNKNOWN, error.message().c_str());
+      TF_SetStatus(status, error == std::errc::permission_denied ? TF_PERMISSION_DENIED : TF_UNKNOWN, (std::string(path) + ": " + error.message()).c_str());
     } else {
-      TF_SetStatus(status, TF_FAILED_PRECONDITION, "Graph path must name a regular file.");
+      TF_SetStatus(status, TF_FAILED_PRECONDITION, ("Graph path must name a regular file: " + std::string(path)).c_str());
     }
     return nullptr;
   }
@@ -268,17 +177,13 @@ static std::unique_ptr<char[]> ReadGraphFile(const char* path, std::size_t& byte
     return nullptr;
   }
 
-  const std::streamoff length = input.tellg();
-  if (length <= 0) {
-    TF_SetStatus(status, TF_DATA_LOSS, length == 0 ? "Graph file is empty." : "Cannot determine graph file size.");
-    return nullptr;
-  }
-  const auto size = static_cast<std::uintmax_t>(length);
-  if (size > (std::numeric_limits<std::size_t>::max)() || size > static_cast<std::uintmax_t>((std::numeric_limits<std::streamsize>::max)())) {
-    TF_SetStatus(status, TF_RESOURCE_EXHAUSTED, "Graph file is too large to read.");
+  const std::streamoff size = input.tellg();
+  if (size <= 0) {
+    TF_SetStatus(status, TF_DATA_LOSS, size == 0 ? "Graph file is empty." : "Cannot determine graph file size.");
     return nullptr;
   }
 
+  // A large graph can exceed available memory, so report that as a status.
   std::unique_ptr<char[]> data(new (std::nothrow) char[static_cast<std::size_t>(size)]);
   if (!data) {
     TF_SetStatus(status, TF_RESOURCE_EXHAUSTED, "Failed to allocate graph file buffer.");
@@ -293,77 +198,60 @@ static std::unique_ptr<char[]> ReadGraphFile(const char* path, std::size_t& byte
   return data;
 }
 
-TF_Tensor* ScalarStringTensor(const char* str) {
-  const std::string_view value(str);
+enum class ProtobufWireType : std::uint32_t {
+  Varint = 0,
+  Fixed64 = 1,
+  LengthDelimited = 2,
+};
 
-  return CreateStringTensor(nullptr, 0, &value, 1);
+void AppendProtobufVarint(std::uint32_t value, std::vector<std::uint8_t>& output) {
+  while (value >= 0x80u) {
+    output.push_back(static_cast<std::uint8_t>((value & 0x7fu) | 0x80u));
+    value >>= 7u;
+  }
+  output.push_back(static_cast<std::uint8_t>(value));
 }
 
-bool IsValidGpuMemoryFraction(double gpu_memory_fraction) {
-  return std::isfinite(gpu_memory_fraction) && gpu_memory_fraction >= 0.0 && gpu_memory_fraction <= 1.0;
+void AppendProtobufKey(std::uint32_t field_number, ProtobufWireType wire_type, std::vector<std::uint8_t>& output) {
+  AppendProtobufVarint((field_number << 3u) | static_cast<std::uint32_t>(wire_type), output);
 }
 
-bool IsValidThreadCount(std::int32_t thread_count) {
-  return thread_count >= 0;
+void AppendProtobufInt32Field(std::uint32_t field_number, std::int32_t value, std::vector<std::uint8_t>& output) {
+  AppendProtobufKey(field_number, ProtobufWireType::Varint, output);
+  AppendProtobufVarint(static_cast<std::uint32_t>(value), output);
 }
 
-std::vector<std::uint8_t> CreateGpuMemorySessionConfig(double gpu_memory_fraction) {
-  constexpr std::uint32_t gpu_options_field = 6; // ConfigProto.gpu_options.
-  constexpr std::uint32_t allow_soft_placement_field = 7; // ConfigProto.allow_soft_placement.
-  constexpr std::uint32_t gpu_memory_fraction_field = 1; // GPUOptions.per_process_gpu_memory_fraction.
-  constexpr std::uint32_t gpu_allow_growth_field = 4; // GPUOptions.allow_growth.
-
-  std::array<std::uint8_t, sizeof(double)> percentage_bytes = {};
-  StoreLittleEndianDouble(gpu_memory_fraction, percentage_bytes);
-
-  std::vector<std::uint8_t> gpu_options;
-  gpu_options.reserve(11);
-  AppendProtobufFixed64Field(gpu_memory_fraction_field, percentage_bytes, gpu_options);
-  AppendProtobufBoolField(gpu_allow_growth_field, true, gpu_options);
-
-  std::vector<std::uint8_t> config;
-  config.reserve(gpu_options.size() + 4);
-  AppendProtobufMessageField(gpu_options_field, gpu_options, config);
-  AppendProtobufBoolField(allow_soft_placement_field, true, config);
-
-  return config;
+void AppendProtobufBoolField(std::uint32_t field_number, bool value, std::vector<std::uint8_t>& output) {
+  AppendProtobufKey(field_number, ProtobufWireType::Varint, output);
+  output.push_back(value ? std::uint8_t{1} : std::uint8_t{0});
 }
 
-std::vector<std::uint8_t> CreateThreadSessionConfig(std::int32_t intra_op_parallelism_threads, std::int32_t inter_op_parallelism_threads) {
-  constexpr std::uint32_t intra_op_parallelism_threads_field = 2; // ConfigProto.intra_op_parallelism_threads.
-  constexpr std::uint32_t inter_op_parallelism_threads_field = 5; // ConfigProto.inter_op_parallelism_threads.
+void AppendProtobufDoubleField(std::uint32_t field_number, double value, std::vector<std::uint8_t>& output) {
+  static_assert(sizeof(double) == sizeof(std::uint64_t), "Unexpected double size.");
+  static_assert(std::numeric_limits<double>::is_iec559, "CreateSessionOptions requires IEEE 754 doubles.");
 
-  std::vector<std::uint8_t> config;
-  config.reserve(12);
-  AppendProtobufInt32Field(intra_op_parallelism_threads_field, intra_op_parallelism_threads, config);
-  AppendProtobufInt32Field(inter_op_parallelism_threads_field, inter_op_parallelism_threads, config);
-  return config;
+  AppendProtobufKey(field_number, ProtobufWireType::Fixed64, output);
+  std::uint64_t raw = 0;
+  std::memcpy(&raw, &value, sizeof(raw));
+  // Fixed64 fields are stored little-endian.
+  for (std::size_t i = 0; i < sizeof(raw); ++i) {
+    output.push_back(static_cast<std::uint8_t>((raw >> (i * 8)) & 0xffu));
+  }
+}
+
+void AppendProtobufMessageField(std::uint32_t field_number, const std::vector<std::uint8_t>& message, std::vector<std::uint8_t>& output) {
+  AppendProtobufKey(field_number, ProtobufWireType::LengthDelimited, output);
+  AppendProtobufVarint(static_cast<std::uint32_t>(message.size()), output);
+  output.insert(output.end(), message.begin(), message.end());
 }
 
 TF_SessionOptions* CreateConfiguredSessionOptions(const std::vector<std::uint8_t>& config, TF_Status* status) {
-  const bool owns_status = status == nullptr;
-  if (status == nullptr) {
-    status = TF_NewStatus();
-  }
-  if (status == nullptr) {
-    return nullptr;
-  }
-  SCOPE_EXIT{
-    if (owns_status) {
-      TF_DeleteStatus(status);
-    }
-  };
-
+  const auto status_owner = UseOrCreateStatus(status);
   auto options = TF_NewSessionOptions();
-  if (options == nullptr) {
-    SetStatus(status, TF_RESOURCE_EXHAUSTED, "Failed to create TensorFlow session options.");
-    return nullptr;
-  }
 
   // TF_SetConfig may leave status untouched on success.
   TF_SetStatus(status, TF_OK, "");
   TF_SetConfig(options, config.data(), config.size(), status);
-
   if (TF_GetCode(status) != TF_OK) {
     DeleteSessionOptions(options);
     return nullptr;
@@ -374,19 +262,43 @@ TF_SessionOptions* CreateConfiguredSessionOptions(const std::vector<std::uint8_t
 
 } // namespace
 
+namespace detail {
+
+std::vector<std::uint8_t> SerializeGpuMemoryConfig(double gpu_memory_fraction) {
+  constexpr std::uint32_t gpu_options_field = 6; // ConfigProto.gpu_options.
+  constexpr std::uint32_t allow_soft_placement_field = 7; // ConfigProto.allow_soft_placement.
+  constexpr std::uint32_t gpu_memory_fraction_field = 1; // GPUOptions.per_process_gpu_memory_fraction.
+  constexpr std::uint32_t gpu_allow_growth_field = 4; // GPUOptions.allow_growth.
+
+  std::vector<std::uint8_t> gpu_options;
+  AppendProtobufDoubleField(gpu_memory_fraction_field, gpu_memory_fraction, gpu_options);
+  AppendProtobufBoolField(gpu_allow_growth_field, true, gpu_options);
+
+  std::vector<std::uint8_t> config;
+  AppendProtobufMessageField(gpu_options_field, gpu_options, config);
+  AppendProtobufBoolField(allow_soft_placement_field, true, config);
+  return config;
+}
+
+std::vector<std::uint8_t> SerializeThreadConfig(std::int32_t intra_op_parallelism_threads, std::int32_t inter_op_parallelism_threads) {
+  constexpr std::uint32_t intra_op_parallelism_threads_field = 2; // ConfigProto.intra_op_parallelism_threads.
+  constexpr std::uint32_t inter_op_parallelism_threads_field = 5; // ConfigProto.inter_op_parallelism_threads.
+
+  std::vector<std::uint8_t> config;
+  AppendProtobufInt32Field(intra_op_parallelism_threads_field, intra_op_parallelism_threads, config);
+  AppendProtobufInt32Field(inter_op_parallelism_threads_field, inter_op_parallelism_threads, config);
+  return config;
+}
+
+} // namespace detail
+
 TF_Graph* LoadGraph(const char* graph_path, TF_Status* status) {
   if (graph_path == nullptr) {
     SetStatus(status, TF_INVALID_ARGUMENT, "Graph path must not be null.");
     return nullptr;
   }
 
-  MAKE_SCOPE_EXIT(delete_status){ TF_DeleteStatus(status); };
-  if (status == nullptr) {
-    status = TF_NewStatus();
-  } else {
-    delete_status.dismiss();
-  }
-
+  const auto status_owner = UseOrCreateStatus(status);
   std::size_t size = 0;
   auto bytes = ReadGraphFile(graph_path, size, status);
   if (!bytes) {
@@ -420,42 +332,27 @@ TF_Session* CreateSession(TF_Graph* graph, TF_Status* status, const TF_SessionOp
     return nullptr;
   }
 
-  MAKE_SCOPE_EXIT(delete_status){ TF_DeleteStatus(status); };
-  if (status == nullptr) {
-    status = TF_NewStatus();
-  } else {
-    delete_status.dismiss();
-  }
-
+  const auto status_owner = UseOrCreateStatus(status);
   auto* default_options = options == nullptr ? TF_NewSessionOptions() : nullptr;
   SCOPE_EXIT{ DeleteSessionOptions(default_options); };
 
-  auto session = TF_NewSession(graph, options != nullptr ? options : default_options, status);
-  if (TF_GetCode(status) != TF_OK) {
-    DeleteSession(session);
-    return nullptr;
-  }
-
-  return session;
+  // TF_NewSession borrows the options and returns nullptr on error.
+  return TF_NewSession(graph, options != nullptr ? options : default_options, status);
 }
 
 TF_Code DeleteSession(TF_Session* session, TF_Status* status) {
   if (session == nullptr) {
-    return InvalidArgument(status, "Session must not be null.");
+    SetStatus(status, TF_OK, "");
+    return TF_OK;
   }
 
-  MAKE_SCOPE_EXIT(delete_status){ TF_DeleteStatus(status); };
-  if (status == nullptr) {
-    status = TF_NewStatus();
-  } else {
-    delete_status.dismiss();
-  }
-
+  const auto status_owner = UseOrCreateStatus(status);
   TF_CloseSession(session, status);
   if (TF_GetCode(status) != TF_OK) {
-    const auto code = TF_GetCode(status);
-    CleanupSessionAfterCloseFailure(session);
-    return code;
+    // Keep the close error in status; TF_DeleteSession still releases the session's local resources.
+    const StatusPtr cleanup_status(TF_NewStatus(), &TF_DeleteStatus);
+    TF_DeleteSession(session, cleanup_status.get());
+    return TF_GetCode(status);
   }
 
   TF_DeleteSession(session, status);
@@ -479,30 +376,27 @@ TF_Code RestoreCheckpoint(TF_Session* session, TF_Graph* graph,
     return InvalidArgument(status, "Checkpoint restore operation names must not be null.");
   }
 
-  auto checkpoint_tensor = ScalarStringTensor(checkpoint_prefix);
+  const TF_Output input{TF_GraphOperationByName(graph, checkpoint_prefix_input_operation_name), 0};
+  if (input.oper == nullptr) {
+    return Fail(status, TF_NOT_FOUND, ("Checkpoint prefix input operation not found: " + std::string(checkpoint_prefix_input_operation_name)).c_str());
+  }
+
+  const TF_Operation* restore_op = TF_GraphOperationByName(graph, restore_operation_name);
+  if (restore_op == nullptr) {
+    return Fail(status, TF_NOT_FOUND, ("Checkpoint restore operation not found: " + std::string(restore_operation_name)).c_str());
+  }
+
+  const std::string_view prefix(checkpoint_prefix);
+  auto checkpoint_tensor = CreateStringTensor(nullptr, 0, &prefix, 1);
   SCOPE_EXIT{ DeleteTensor(checkpoint_tensor); };
   if (checkpoint_tensor == nullptr) {
-    SetStatus(status, TF_RESOURCE_EXHAUSTED, "Failed to create checkpoint prefix tensor.");
-    return TF_RESOURCE_EXHAUSTED;
+    return Fail(status, TF_RESOURCE_EXHAUSTED, "Failed to create checkpoint prefix tensor.");
   }
 
-  auto input = TF_Output{TF_GraphOperationByName(graph, checkpoint_prefix_input_operation_name), 0};
-  if (input.oper == nullptr) {
-    SetStatus(status, TF_NOT_FOUND, "Checkpoint prefix input operation not found.");
-    return TF_NOT_FOUND;
-  }
-
-  auto restore_op = TF_GraphOperationByName(graph, restore_operation_name);
-  if (restore_op == nullptr) {
-    SetStatus(status, TF_NOT_FOUND, "Checkpoint restore operation not found.");
-    return TF_NOT_FOUND;
-  }
-
-  const TF_Operation* target_op = restore_op;
   return RunSession(session,
                     &input, &checkpoint_tensor, 1,
                     nullptr, nullptr, 0,
-                    &target_op, 1,
+                    &restore_op, 1,
                     status);
 }
 
@@ -567,13 +461,7 @@ TF_Code RunSession(TF_Session* session,
     }
   }
 
-  MAKE_SCOPE_EXIT(delete_status){ TF_DeleteStatus(status); };
-  if (status == nullptr) {
-    status = TF_NewStatus();
-  } else {
-    delete_status.dismiss();
-  }
-
+  const auto status_owner = UseOrCreateStatus(status);
   TF_SessionRun(session,
                 nullptr, // Run options.
                 inputs, input_tensors, static_cast<int>(ninputs), // Input tensors, input tensor values, number of inputs.
@@ -590,14 +478,7 @@ TF_Code RunSession(TF_Session* session,
                    const std::vector<TF_Output>& inputs, const std::vector<TF_Tensor*>& input_tensors,
                    const std::vector<TF_Output>& outputs, std::vector<TF_Tensor*>& output_tensors,
                    TF_Status* status) {
-  if (inputs.size() != input_tensors.size() || outputs.size() != output_tensors.size()) {
-    return InvalidArgument(status, "Input and output tensor counts must match operation counts.");
-  }
-
-  return RunSession(session,
-                    inputs.data(), input_tensors.data(), input_tensors.size(),
-                    outputs.data(), output_tensors.data(), output_tensors.size(),
-                    status);
+  return RunSession(session, inputs, input_tensors, outputs, output_tensors, {}, status);
 }
 
 TF_Code RunSession(TF_Session* session,
@@ -624,10 +505,6 @@ TF_Tensor* CreateStringTensor(const std::int64_t* dims, std::size_t num_dims, co
   return CreateStringTensorImpl(dims, num_dims, num_strings, [strings](std::size_t i) {
     return strings[i];
   });
-}
-
-TF_Tensor* CreateStringTensor(const std::vector<std::int64_t>& dims, const std::vector<std::string_view>& strings) {
-  return CreateStringTensor(dims.data(), dims.size(), strings.data(), strings.size());
 }
 
 TF_Tensor* CreateStringTensor(const std::vector<std::int64_t>& dims, const std::vector<std::string>& strings) {
@@ -665,19 +542,8 @@ TF_Code GetStringTensorElement(const TF_Tensor* tensor, std::size_t index, std::
     return InvalidArgument(status, "String tensor index is out of range.");
   }
 
-  const auto data = static_cast<const TF_TString*>(TF_TensorData(tensor));
-  const auto* str = &data[index];
-  const auto* begin = TF_StringGetDataPointer(str);
-  const auto size = TF_StringGetSize(str);
-  if (size == 0) {
-    result.clear();
-    return TF_OK;
-  }
-  if (begin == nullptr) {
-    return InvalidArgument(status, "Non-empty string data must not be null.");
-  }
-
-  result.assign(begin, size);
+  const auto* str = static_cast<const TF_TString*>(TF_TensorData(tensor)) + index;
+  result.assign(TF_StringGetDataPointer(str), TF_StringGetSize(str));
   return TF_OK;
 }
 
@@ -687,18 +553,14 @@ TF_Code GetStringTensorData(const TF_Tensor* tensor, std::vector<std::string>& r
     return code;
   }
 
-  std::vector<std::string> strings;
+  const auto* strings = static_cast<const TF_TString*>(TF_TensorData(tensor));
   const auto size = static_cast<std::size_t>(TF_TensorElementCount(tensor));
-  strings.reserve(size);
+  std::vector<std::string> values;
+  values.reserve(size);
   for (std::size_t i = 0; i < size; ++i) {
-    std::string value;
-    const auto element_code = GetStringTensorElement(tensor, i, value, status);
-    if (element_code != TF_OK) {
-      return element_code;
-    }
-    strings.push_back(std::move(value));
+    values.emplace_back(TF_StringGetDataPointer(&strings[i]), TF_StringGetSize(&strings[i]));
   }
-  result = std::move(strings);
+  result = std::move(values);
   return TF_OK;
 }
 
@@ -725,23 +587,18 @@ TF_Tensor* CreateTensor(TF_DataType data_type, const std::int64_t* dims, std::si
     return nullptr;
   }
 
-  auto tensor = TF_AllocateTensor(data_type, dims, static_cast<int>(num_dims), expected_len);
-  if (tensor == nullptr) {
-    return nullptr;
-  }
-
-  auto tensor_data = TF_TensorData(tensor);
-  if (expected_len == 0) {
+  auto tensor = TF_AllocateTensor(data_type, dims, static_cast<int>(num_dims), len);
+  if (tensor == nullptr || len == 0) {
     return tensor;
   }
 
+  auto tensor_data = TF_TensorData(tensor);
   if (tensor_data == nullptr) {
     DeleteTensor(tensor);
     return nullptr;
   }
 
-  std::memcpy(tensor_data, data, expected_len);
-
+  std::memcpy(tensor_data, data, len);
   return tensor;
 }
 
@@ -764,23 +621,19 @@ bool SetTensorData(TF_Tensor* tensor, const void* data, std::size_t len) {
   }
   const auto data_type = TF_TensorType(tensor);
   const auto element_size = TF_DataTypeSize(data_type);
-  if (detail::ValidateTensorData(tensor, data_type, element_size, nullptr) != TF_OK) {
-    return false;
-  }
-
-  auto tensor_data = TF_TensorData(tensor);
-  const auto element_count = static_cast<std::size_t>(TF_TensorElementCount(tensor));
-  if (len != element_count * element_size) {
+  // Validation rejects TF_STRING (element size 0) and guarantees data for a non-empty tensor.
+  if (detail::ValidateTensorData(tensor, data_type, element_size, nullptr) != TF_OK ||
+      len != static_cast<std::size_t>(TF_TensorElementCount(tensor)) * element_size) {
     return false;
   }
   if (len == 0) {
     return true;
   }
-  if (tensor_data == nullptr || data == nullptr) {
+  if (data == nullptr) {
     return false;
   }
 
-  std::memmove(tensor_data, data, len);
+  std::memmove(TF_TensorData(tensor), data, len);
   return true;
 }
 
@@ -789,13 +642,7 @@ TF_Code GetTensorShape(TF_Graph* graph, const TF_Output& output, std::optional<s
     return InvalidArgument(status, "Graph and operation output must be valid.");
   }
 
-  MAKE_SCOPE_EXIT(delete_status){ TF_DeleteStatus(status); };
-  if (status == nullptr) {
-    status = TF_NewStatus();
-  } else {
-    delete_status.dismiss();
-  }
-
+  const auto status_owner = UseOrCreateStatus(status);
   // Shape queries may leave status untouched on success.
   TF_SetStatus(status, TF_OK, "");
   const auto num_dims = TF_GraphGetTensorNumDims(graph, output, status);
@@ -818,22 +665,22 @@ TF_Code GetTensorShape(TF_Graph* graph, const TF_Output& output, std::optional<s
 
 TF_SessionOptions* CreateSessionOptions(double gpu_memory_fraction, TF_Status* status) {
   // See https://github.com/Neargye/hello_tf_c_api/issues/21 for details.
-  if (!IsValidGpuMemoryFraction(gpu_memory_fraction)) {
+  if (!std::isfinite(gpu_memory_fraction) || gpu_memory_fraction < 0.0 || gpu_memory_fraction > 1.0) {
     SetStatus(status, TF_INVALID_ARGUMENT, "gpu_memory_fraction must be finite and in the range [0.0, 1.0].");
     return nullptr;
   }
 
-  return CreateConfiguredSessionOptions(CreateGpuMemorySessionConfig(gpu_memory_fraction), status);
+  return CreateConfiguredSessionOptions(detail::SerializeGpuMemoryConfig(gpu_memory_fraction), status);
 }
 
 TF_SessionOptions* CreateSessionOptions(std::int32_t intra_op_parallelism_threads, std::int32_t inter_op_parallelism_threads, TF_Status* status) {
   // See https://github.com/tensorflow/tensorflow/issues/13853 for details.
-  if (!IsValidThreadCount(intra_op_parallelism_threads) || !IsValidThreadCount(inter_op_parallelism_threads)) {
+  if (intra_op_parallelism_threads < 0 || inter_op_parallelism_threads < 0) {
     SetStatus(status, TF_INVALID_ARGUMENT, "Thread counts must be non-negative.");
     return nullptr;
   }
 
-  return CreateConfiguredSessionOptions(CreateThreadSessionConfig(intra_op_parallelism_threads, inter_op_parallelism_threads), status);
+  return CreateConfiguredSessionOptions(detail::SerializeThreadConfig(intra_op_parallelism_threads, inter_op_parallelism_threads), status);
 }
 
 void DeleteSessionOptions(TF_SessionOptions* options) {
@@ -910,47 +757,6 @@ const char* DataTypeToString(TF_DataType data_type) {
       return "TF_UINT2";
     case TF_FLOAT4_E2M1FN:
       return "TF_FLOAT4_E2M1FN";
-    default:
-      return "Unknown";
-  }
-}
-
-const char* CodeToString(TF_Code code) {
-  switch (code) {
-    case TF_OK:
-      return "TF_OK";
-    case TF_CANCELLED:
-      return "TF_CANCELLED";
-    case TF_UNKNOWN:
-      return "TF_UNKNOWN";
-    case TF_INVALID_ARGUMENT:
-      return "TF_INVALID_ARGUMENT";
-    case TF_DEADLINE_EXCEEDED:
-      return "TF_DEADLINE_EXCEEDED";
-    case TF_NOT_FOUND:
-      return "TF_NOT_FOUND";
-    case TF_ALREADY_EXISTS:
-      return "TF_ALREADY_EXISTS";
-    case TF_PERMISSION_DENIED:
-      return "TF_PERMISSION_DENIED";
-    case TF_UNAUTHENTICATED:
-      return "TF_UNAUTHENTICATED";
-    case TF_RESOURCE_EXHAUSTED:
-      return "TF_RESOURCE_EXHAUSTED";
-    case TF_FAILED_PRECONDITION:
-      return "TF_FAILED_PRECONDITION";
-    case TF_ABORTED:
-      return "TF_ABORTED";
-    case TF_OUT_OF_RANGE:
-      return "TF_OUT_OF_RANGE";
-    case TF_UNIMPLEMENTED:
-      return "TF_UNIMPLEMENTED";
-    case TF_INTERNAL:
-      return "TF_INTERNAL";
-    case TF_UNAVAILABLE:
-      return "TF_UNAVAILABLE";
-    case TF_DATA_LOSS:
-      return "TF_DATA_LOSS";
     default:
       return "Unknown";
   }

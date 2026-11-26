@@ -23,9 +23,6 @@
 #pragma once
 
 #if defined(_MSC_VER)
-#  if !defined(COMPILER_MSVC)
-#    define COMPILER_MSVC // Set MSVC visibility of exported symbols in the shared library.
-#  endif
 #  pragma warning(push)
 #  pragma warning(disable : 4190)
 #endif
@@ -33,97 +30,34 @@
 #include <tensorflow/c/c_api.h> // TensorFlow C API header.
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <type_traits>
 #include <vector>
 
 namespace tf_utils {
 
 namespace detail {
 
+// TF_DataType has no enumerator 0, so it marks element types without a TensorFlow mapping.
 template <typename T>
-struct TensorDataType {
-  static constexpr bool supported = false;
-};
-
-template <>
-struct TensorDataType<float> {
-  static constexpr bool supported = true;
-  static constexpr TF_DataType value = TF_FLOAT;
-};
-
-template <>
-struct TensorDataType<double> {
-  static constexpr bool supported = true;
-  static constexpr TF_DataType value = TF_DOUBLE;
-};
-
-template <>
-struct TensorDataType<std::int8_t> {
-  static constexpr bool supported = true;
-  static constexpr TF_DataType value = TF_INT8;
-};
-
-template <>
-struct TensorDataType<std::uint8_t> {
-  static constexpr bool supported = true;
-  static constexpr TF_DataType value = TF_UINT8;
-};
-
-template <>
-struct TensorDataType<std::int16_t> {
-  static constexpr bool supported = true;
-  static constexpr TF_DataType value = TF_INT16;
-};
-
-template <>
-struct TensorDataType<std::uint16_t> {
-  static constexpr bool supported = true;
-  static constexpr TF_DataType value = TF_UINT16;
-};
-
-template <>
-struct TensorDataType<std::int32_t> {
-  static constexpr bool supported = true;
-  static constexpr TF_DataType value = TF_INT32;
-};
-
-template <>
-struct TensorDataType<std::uint32_t> {
-  static constexpr bool supported = true;
-  static constexpr TF_DataType value = TF_UINT32;
-};
-
-template <>
-struct TensorDataType<std::int64_t> {
-  static constexpr bool supported = true;
-  static constexpr TF_DataType value = TF_INT64;
-};
-
-template <>
-struct TensorDataType<std::uint64_t> {
-  static constexpr bool supported = true;
-  static constexpr TF_DataType value = TF_UINT64;
-};
-
-template <typename T>
-using TensorValueType = typename std::remove_cv<T>::type;
-
-template <typename T>
-constexpr bool IsSupportedTensorValueType() {
-  return TensorDataType<TensorValueType<T>>::supported;
-}
-
-template <typename T>
-constexpr TF_DataType TensorDataTypeValue() {
-  static_assert(IsSupportedTensorValueType<T>(), "Unsupported TensorFlow tensor value type.");
-  return TensorDataType<TensorValueType<T>>::value;
-}
+inline constexpr TF_DataType kTensorDataType = static_cast<TF_DataType>(0);
+template <> inline constexpr TF_DataType kTensorDataType<float> = TF_FLOAT;
+template <> inline constexpr TF_DataType kTensorDataType<double> = TF_DOUBLE;
+template <> inline constexpr TF_DataType kTensorDataType<std::int8_t> = TF_INT8;
+template <> inline constexpr TF_DataType kTensorDataType<std::uint8_t> = TF_UINT8;
+template <> inline constexpr TF_DataType kTensorDataType<std::int16_t> = TF_INT16;
+template <> inline constexpr TF_DataType kTensorDataType<std::uint16_t> = TF_UINT16;
+template <> inline constexpr TF_DataType kTensorDataType<std::int32_t> = TF_INT32;
+template <> inline constexpr TF_DataType kTensorDataType<std::uint32_t> = TF_UINT32;
+template <> inline constexpr TF_DataType kTensorDataType<std::int64_t> = TF_INT64;
+template <> inline constexpr TF_DataType kTensorDataType<std::uint64_t> = TF_UINT64;
 
 TF_Code ValidateTensorData(const TF_Tensor* tensor, TF_DataType data_type, std::size_t element_size, TF_Status* status);
+
+// Serialized ConfigProto bytes passed to TF_SetConfig by CreateSessionOptions. Arguments are not validated here.
+std::vector<std::uint8_t> SerializeGpuMemoryConfig(double gpu_memory_fraction);
+std::vector<std::uint8_t> SerializeThreadConfig(std::int32_t intra_op_parallelism_threads, std::int32_t inter_op_parallelism_threads);
 
 } // namespace detail
 
@@ -134,6 +68,8 @@ void DeleteGraph(TF_Graph* graph);
 // Options are borrowed for this call. Passing nullptr selects the TensorFlow defaults.
 TF_Session* CreateSession(TF_Graph* graph, TF_Status* status, const TF_SessionOptions* options = nullptr);
 
+// Closes and deletes the session. A null session is a no-op that returns TF_OK.
+// On a close error the session is still deleted, and status keeps the close error.
 TF_Code DeleteSession(TF_Session* session, TF_Status* status = nullptr);
 
 TF_Code RestoreCheckpoint(TF_Session* session, TF_Graph* graph,
@@ -172,17 +108,11 @@ TF_Tensor* CreateTensor(TF_DataType data_type, const std::int64_t* dims, std::si
 
 template <typename T>
 TF_Tensor* CreateTensor(const std::vector<std::int64_t>& dims, const std::vector<T>& data) {
-  static_assert(detail::IsSupportedTensorValueType<T>(), "Use CreateStringTensor for TF_STRING and supported arithmetic types for numeric tensors.");
-  if (data.size() > (std::numeric_limits<std::size_t>::max)() / sizeof(T)) {
-    return nullptr;
-  }
-
-  return CreateTensor(detail::TensorDataTypeValue<T>(), dims.data(), dims.size(), data.data(), data.size() * sizeof(T));
+  static_assert(detail::kTensorDataType<T> != 0, "Use CreateStringTensor for TF_STRING and supported arithmetic types for numeric tensors.");
+  return CreateTensor(detail::kTensorDataType<T>, dims.data(), dims.size(), data.data(), data.size() * sizeof(T));
 }
 
 TF_Tensor* CreateStringTensor(const std::int64_t* dims, std::size_t num_dims, const std::string_view* strings, std::size_t num_strings);
-
-TF_Tensor* CreateStringTensor(const std::vector<std::int64_t>& dims, const std::vector<std::string_view>& strings);
 
 TF_Tensor* CreateStringTensor(const std::vector<std::int64_t>& dims, const std::vector<std::string>& strings);
 
@@ -207,48 +137,41 @@ bool SetTensorData(TF_Tensor* tensor, const void* data, std::size_t len);
 
 template <typename T>
 bool SetTensorData(TF_Tensor* tensor, const std::vector<T>& data) {
-  static_assert(detail::IsSupportedTensorValueType<T>(), "Unsupported TensorFlow tensor value type.");
-  if (tensor == nullptr || TF_TensorType(tensor) != detail::TensorDataTypeValue<T>()) {
+  static_assert(detail::kTensorDataType<T> != 0, "Unsupported TensorFlow tensor value type.");
+  if (tensor == nullptr || TF_TensorType(tensor) != detail::kTensorDataType<T>) {
     return false;
   }
-  if (data.size() > (std::numeric_limits<std::size_t>::max)() / sizeof(T)) {
-    return false;
-  }
-
   return SetTensorData(tensor, data.data(), data.size() * sizeof(T));
 }
 
 // Returns TF_OK for a valid empty tensor; leaves result unchanged on error.
 template <typename T>
 TF_Code GetTensorData(const TF_Tensor* tensor, std::vector<T>& result, TF_Status* status = nullptr) {
-  static_assert(detail::IsSupportedTensorValueType<T>(), "Use GetStringTensorData for TF_STRING and supported arithmetic types for numeric tensors.");
-  const auto code = detail::ValidateTensorData(tensor, detail::TensorDataTypeValue<T>(), sizeof(T), status);
+  static_assert(detail::kTensorDataType<T> != 0, "Use GetStringTensorData for TF_STRING and supported arithmetic types for numeric tensors.");
+  const auto code = detail::ValidateTensorData(tensor, detail::kTensorDataType<T>, sizeof(T), status);
   if (code != TF_OK) {
     return code;
   }
 
-  const auto size = static_cast<std::size_t>(TF_TensorElementCount(tensor));
-  if (size == 0) {
-    result.clear();
-  } else {
-    const auto data = static_cast<const T*>(TF_TensorData(tensor));
-    result = std::vector<T>(data, data + size);
-  }
+  // An empty tensor may have null data; a null pointer plus zero is still an empty range.
+  const auto* data = static_cast<const T*>(TF_TensorData(tensor));
+  result.assign(data, data + TF_TensorElementCount(tensor));
   return TF_OK;
 }
 
 // On TF_OK: nullopt means unknown rank, an empty vector means scalar, and -1 dimensions are unknown. On error, result is unchanged.
 TF_Code GetTensorShape(TF_Graph* graph, const TF_Output& output, std::optional<std::vector<std::int64_t>>& result, TF_Status* status = nullptr);
 
+// Sets GPUOptions.per_process_gpu_memory_fraction in [0.0, 1.0]; 0.0 keeps TensorFlow's default.
+// Also enables GPUOptions.allow_growth and ConfigProto.allow_soft_placement.
 TF_SessionOptions* CreateSessionOptions(double gpu_memory_fraction, TF_Status* status = nullptr);
 
+// Sets ConfigProto.intra_op_parallelism_threads and inter_op_parallelism_threads; 0 lets TensorFlow choose.
 TF_SessionOptions* CreateSessionOptions(std::int32_t intra_op_parallelism_threads, std::int32_t inter_op_parallelism_threads, TF_Status* status = nullptr);
 
 void DeleteSessionOptions(TF_SessionOptions* options);
 
 const char* DataTypeToString(TF_DataType data_type);
-
-const char* CodeToString(TF_Code code);
 
 } // namespace tf_utils
 

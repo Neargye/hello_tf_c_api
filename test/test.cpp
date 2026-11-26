@@ -23,10 +23,6 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest.h>
 
-#if defined(_MSC_VER) && !defined(COMPILER_MSVC)
-#  define COMPILER_MSVC // Set MSVC visibility of exported symbols in the shared library.
-#endif
-
 #if defined(_MSC_VER)
 #  pragma warning(push)
 #  pragma warning(disable : 4190)
@@ -43,6 +39,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -56,11 +53,53 @@ void CheckTensorValues(const TF_Tensor* tensor, const std::vector<T>& expected) 
   CHECK(actual == expected);
 }
 
+bool MessageContains(const TF_Status* status, std::string_view text) {
+  return std::string_view(TF_Message(status)).find(text) != std::string_view::npos;
+}
+
+// Overwrites any earlier result so that a following status check observes only the call under test.
+// Use Reset(status) before a call expected to fail and Reset(status, TF_INVALID_ARGUMENT) before one expected to succeed.
+TF_Status* Reset(TF_Status* status, TF_Code code = TF_OK) {
+  TF_SetStatus(status, code, code == TF_OK ? "" : "previous error");
+  return status;
+}
+
+// Owns the status, graph and optional session of a test that builds its own graph.
+struct GraphFixture {
+  TF_Status* status = TF_NewStatus();
+  TF_Graph* graph = TF_NewGraph();
+  TF_Session* session = nullptr;
+
+  GraphFixture() = default;
+  GraphFixture(const GraphFixture&) = delete;
+  GraphFixture& operator=(const GraphFixture&) = delete;
+
+  ~GraphFixture() {
+    tf_utils::DeleteSession(session);
+    TF_DeleteGraph(graph);
+    TF_DeleteStatus(status);
+  }
+
+  void StartSession() {
+    session = tf_utils::CreateSession(graph, status);
+    INFO(TF_Message(status));
+    REQUIRE(session != nullptr);
+  }
+};
+
+TF_Operation* FinishOperation(TF_OperationDescription* desc, TF_Status* status) {
+  auto oper = TF_FinishOperation(desc, status);
+  INFO(TF_Message(status));
+  REQUIRE(TF_GetCode(status) == TF_OK);
+  REQUIRE(oper != nullptr);
+  return oper;
+}
+
 TF_Operation* AddPlaceholder(TF_Graph* graph, const char* name, TF_DataType data_type, TF_Status* status) {
   auto desc = TF_NewOperation(graph, "Placeholder", name);
   TF_SetAttrType(desc, "dtype", data_type);
 
-  return TF_FinishOperation(desc, status);
+  return FinishOperation(desc, status);
 }
 
 TF_Operation* AddIdentity(TF_Graph* graph, const char* name, TF_Output input, TF_DataType data_type, TF_Status* status) {
@@ -68,35 +107,32 @@ TF_Operation* AddIdentity(TF_Graph* graph, const char* name, TF_Output input, TF
   TF_SetAttrType(desc, "T", data_type);
   TF_AddInput(desc, input);
 
-  return TF_FinishOperation(desc, status);
+  return FinishOperation(desc, status);
 }
 
 TF_Operation* AddFloatConst(TF_Graph* graph, const char* name, float value, TF_Status* status) {
-  const std::vector<std::int64_t> dims = {};
-  const std::vector<float> values = {value};
-  auto tensor = tf_utils::CreateTensor(dims, values);
+  auto tensor = tf_utils::CreateTensor({}, std::vector<float>{value});
   SCOPE_EXIT{ tf_utils::DeleteTensor(tensor); };
-  if (tensor == nullptr) {
-    return nullptr;
-  }
+  REQUIRE(tensor != nullptr);
 
   auto desc = TF_NewOperation(graph, "Const", name);
   TF_SetAttrType(desc, "dtype", TF_FLOAT);
   TF_SetAttrTensor(desc, "value", tensor, status);
   if (TF_GetCode(status) != TF_OK) {
+    // The description must still be finished; keep the TF_SetAttrTensor error in status.
     auto cleanup_status = TF_NewStatus();
     TF_FinishOperation(desc, cleanup_status);
     TF_DeleteStatus(cleanup_status);
-    return nullptr;
+    FAIL("TF_SetAttrTensor failed: " << TF_Message(status));
   }
 
-  return TF_FinishOperation(desc, status);
+  return FinishOperation(desc, status);
 }
 
 TF_Operation* AddNoOp(TF_Graph* graph, const char* name, TF_Status* status) {
   auto desc = TF_NewOperation(graph, "NoOp", name);
 
-  return TF_FinishOperation(desc, status);
+  return FinishOperation(desc, status);
 }
 
 TF_Operation* AddStringVariable(TF_Graph* graph, const char* name, TF_Status* status) {
@@ -104,7 +140,7 @@ TF_Operation* AddStringVariable(TF_Graph* graph, const char* name, TF_Status* st
   TF_SetAttrType(desc, "dtype", TF_STRING);
   TF_SetAttrShape(desc, "shape", nullptr, 0);
 
-  return TF_FinishOperation(desc, status);
+  return FinishOperation(desc, status);
 }
 
 TF_Operation* AddStringAssign(TF_Graph* graph, const char* name, TF_Output variable, TF_Output value, TF_Status* status) {
@@ -113,7 +149,7 @@ TF_Operation* AddStringAssign(TF_Graph* graph, const char* name, TF_Output varia
   TF_AddInput(desc, value);
   TF_SetAttrType(desc, "dtype", TF_STRING);
 
-  return TF_FinishOperation(desc, status);
+  return FinishOperation(desc, status);
 }
 
 TF_Operation* AddReadStringVariable(TF_Graph* graph, const char* name, TF_Output variable, TF_Status* status) {
@@ -121,7 +157,7 @@ TF_Operation* AddReadStringVariable(TF_Graph* graph, const char* name, TF_Output
   TF_AddInput(desc, variable);
   TF_SetAttrType(desc, "dtype", TF_STRING);
 
-  return TF_FinishOperation(desc, status);
+  return FinishOperation(desc, status);
 }
 
 } // namespace
@@ -133,6 +169,7 @@ TEST_CASE("Hello TF C API") {
 TEST_CASE("Repeated inference with reused input and output slots matches fresh sessions") {
   auto status = TF_NewStatus();
   SCOPE_EXIT{ TF_DeleteStatus(status); };
+  INFO(TF_Message(status));
   auto graph = tf_utils::LoadGraph("graph.pb", status);
   SCOPE_EXIT{ tf_utils::DeleteGraph(graph); };
   REQUIRE(graph != nullptr);
@@ -156,7 +193,6 @@ TEST_CASE("Repeated inference with reused input and output slots matches fresh s
       values[i] = static_cast<float>(iteration) + static_cast<float>(i) / 100.0f;
     }
     REQUIRE(tf_utils::SetTensorData(tensor, values));
-    REQUIRE(outputs.size() == 1);
     REQUIRE(outputs[0] == nullptr);
     SCOPE_EXIT{ tf_utils::DeleteTensors(outputs); };
     REQUIRE(tf_utils::RunSession(session, &input, &tensor, 1, &output, outputs.data(), 1, status) == TF_OK);
@@ -177,6 +213,7 @@ TEST_CASE("Repeated inference with reused input and output slots matches fresh s
     REQUIRE(actual.size() == 4);
     REQUIRE(expected.size() == actual.size());
     for (std::size_t i = 0; i < actual.size(); ++i) {
+      CAPTURE(i);
       CHECK(actual[i] == doctest::Approx(expected[i]).epsilon(1.0e-5));
     }
   }
@@ -319,24 +356,16 @@ TEST_CASE("GetTensorData rejects mismatched tensor value types") {
   auto status = TF_NewStatus();
   SCOPE_EXIT{ TF_DeleteStatus(status); };
   std::vector<std::int32_t> wrong_type = {99};
-  CHECK(tf_utils::GetTensorData(tensor, wrong_type, status) == TF_INVALID_ARGUMENT);
+  CHECK(tf_utils::GetTensorData(tensor, wrong_type, Reset(status)) == TF_INVALID_ARGUMENT);
   CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
   CHECK(std::string(TF_Message(status)).size() > 0);
   CHECK(wrong_type == std::vector<std::int32_t>{99});
   std::vector<float> result = {99.0f};
   CHECK(tf_utils::GetTensorData(nullptr, result) == TF_INVALID_ARGUMENT);
   CHECK(result == std::vector<float>{99.0f});
-  CHECK(tf_utils::GetTensorData(tensor, result, status) == TF_OK);
+  CHECK(tf_utils::GetTensorData(tensor, result, Reset(status, TF_INVALID_ARGUMENT)) == TF_OK);
   CHECK(TF_GetCode(status) == TF_OK);
   CHECK(result == values);
-
-  auto empty = tf_utils::CreateTensor({0}, std::vector<float>{});
-  SCOPE_EXIT{ tf_utils::DeleteTensor(empty); };
-  REQUIRE(empty != nullptr);
-  TF_SetStatus(status, TF_INVALID_ARGUMENT, "previous error");
-  CHECK(tf_utils::GetTensorData(empty, result, status) == TF_OK);
-  CHECK(TF_GetCode(status) == TF_OK);
-  CHECK(result.empty());
 }
 
 TEST_CASE("Numeric readers use the tensor shape instead of padded buffer size") {
@@ -345,6 +374,8 @@ TEST_CASE("Numeric readers use the tensor shape instead of padded buffer size") 
   const float value = 42.0f;
   for (const std::size_t byte_size : {sizeof(float) + 1, 2 * sizeof(float)}) {
     for (const std::int64_t dim : {0, 1}) {
+      CAPTURE(byte_size);
+      CAPTURE(dim);
       auto tensor = TF_AllocateTensor(TF_FLOAT, &dim, 1, byte_size);
       SCOPE_EXIT{ tf_utils::DeleteTensor(tensor); };
       REQUIRE(tensor != nullptr);
@@ -353,8 +384,7 @@ TEST_CASE("Numeric readers use the tensor shape instead of padded buffer size") 
       std::memcpy(TF_TensorData(tensor), &value, sizeof(value));
       const auto expected = dim == 0 ? std::vector<float>{} : std::vector<float>{value};
       std::vector<float> result = {99.0f};
-      TF_SetStatus(status, TF_INVALID_ARGUMENT, "previous error");
-      CHECK(tf_utils::GetTensorData(tensor, result, status) == TF_OK);
+      CHECK(tf_utils::GetTensorData(tensor, result, Reset(status, TF_INVALID_ARGUMENT)) == TF_OK);
       CHECK(TF_GetCode(status) == TF_OK);
       CHECK(result == expected);
     }
@@ -374,6 +404,7 @@ TEST_CASE("String readers validate logical element counts and buffer capacity") 
   SCOPE_EXIT{ TF_DeleteStatus(status); };
   // Two initialized strings in storage; vary the logical shape independently.
   for (const std::int64_t dim : {0, 1, 3}) {
+    CAPTURE(dim);
     TF_TString storage[2];
     TF_StringInit(&storage[0]);
     TF_StringInit(&storage[1]);
@@ -391,25 +422,24 @@ TEST_CASE("String readers validate logical element counts and buffer capacity") 
     std::vector<std::string> result = {"unchanged"};
     std::string element = "unchanged";
     if (dim == 3) {
-      CHECK(tf_utils::GetStringTensorData(tensor, result, status) == TF_INVALID_ARGUMENT);
+      CHECK(tf_utils::GetStringTensorData(tensor, result, Reset(status)) == TF_INVALID_ARGUMENT);
       CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
       CHECK(result == std::vector<std::string>{"unchanged"});
-      CHECK(tf_utils::GetStringTensorElement(tensor, 0, element, status) == TF_INVALID_ARGUMENT);
+      CHECK(tf_utils::GetStringTensorElement(tensor, 0, element, Reset(status)) == TF_INVALID_ARGUMENT);
       CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
       CHECK(element == "unchanged");
       continue;
     }
 
     const auto expected = dim == 0 ? std::vector<std::string>{} : std::vector<std::string>{"value"};
-    TF_SetStatus(status, TF_INVALID_ARGUMENT, "previous error");
-    CHECK(tf_utils::GetStringTensorData(tensor, result, status) == TF_OK);
+    CHECK(tf_utils::GetStringTensorData(tensor, result, Reset(status, TF_INVALID_ARGUMENT)) == TF_OK);
     CHECK(TF_GetCode(status) == TF_OK);
     CHECK(result == expected);
-    CHECK(tf_utils::GetStringTensorElement(tensor, static_cast<std::size_t>(dim), element, status) == TF_INVALID_ARGUMENT);
+    CHECK(tf_utils::GetStringTensorElement(tensor, static_cast<std::size_t>(dim), element, Reset(status)) == TF_INVALID_ARGUMENT);
     CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
     CHECK(element == "unchanged");
     if (dim == 1) {
-      CHECK(tf_utils::GetStringTensorElement(tensor, 0, element, status) == TF_OK);
+      CHECK(tf_utils::GetStringTensorElement(tensor, 0, element, Reset(status, TF_INVALID_ARGUMENT)) == TF_OK);
       CHECK(TF_GetCode(status) == TF_OK);
       CHECK(element == "value");
     }
@@ -422,23 +452,22 @@ TEST_CASE("Public helpers reject invalid arguments") {
   auto status = TF_NewStatus();
   SCOPE_EXIT{ TF_DeleteStatus(status); };
 
-  CHECK(tf_utils::LoadGraph(nullptr, status) == nullptr);
+  CHECK(tf_utils::LoadGraph(nullptr, Reset(status)) == nullptr);
   CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
 
-  TF_SetStatus(status, TF_OK, "");
-  CHECK(tf_utils::LoadGraph("missing_graph.pb", status) == nullptr);
+  CHECK(tf_utils::LoadGraph("missing_graph.pb", Reset(status)) == nullptr);
   CHECK(TF_GetCode(status) == TF_NOT_FOUND);
+  CHECK(MessageContains(status, "missing_graph.pb"));
 
-  TF_SetStatus(status, TF_OK, "");
-  CHECK(tf_utils::CreateSession(nullptr, status) == nullptr);
+  CHECK(tf_utils::CreateSession(nullptr, Reset(status)) == nullptr);
   CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
 
-  TF_SetStatus(status, TF_OK, "");
-  CHECK(tf_utils::DeleteSession(nullptr, status) == TF_INVALID_ARGUMENT);
-  CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
+  // Like the other Delete helpers, a null session is a no-op so cleanup guards can run unconditionally.
+  CHECK(tf_utils::DeleteSession(nullptr, Reset(status, TF_INVALID_ARGUMENT)) == TF_OK);
+  CHECK(TF_GetCode(status) == TF_OK);
+  CHECK(tf_utils::DeleteSession(nullptr) == TF_OK);
 
-  TF_SetStatus(status, TF_OK, "");
-  CHECK(tf_utils::RunSession(nullptr, nullptr, nullptr, 0, nullptr, nullptr, 0, status) == TF_INVALID_ARGUMENT);
+  CHECK(tf_utils::RunSession(nullptr, nullptr, nullptr, 0, nullptr, nullptr, 0, Reset(status)) == TF_INVALID_ARGUMENT);
   CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
 }
 
@@ -458,189 +487,139 @@ TEST_CASE("LoadGraph distinguishes file errors and can reuse the status for a va
   CHECK(TF_GraphOperationByName(graph, "input_4") != nullptr);
 }
 
-TEST_CASE("RestoreCheckpoint validates session graph and operation names") {
-  auto status = TF_NewStatus();
-  SCOPE_EXIT{ TF_DeleteStatus(status); };
+TEST_CASE_FIXTURE(GraphFixture, "RestoreCheckpoint validates session, graph and operation names") {
+  AddPlaceholder(graph, "checkpoint_path", TF_STRING, status);
+  StartSession();
 
-  CHECK(tf_utils::RestoreCheckpoint(nullptr, nullptr, "checkpoint", "input", "restore", status) == TF_INVALID_ARGUMENT);
-  CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
+  const struct {
+    TF_Session* session;
+    TF_Graph* graph;
+    const char* prefix;
+    const char* input;
+    const char* restore;
+    TF_Code code;
+    const char* message;
+  } cases[] = {
+    {nullptr, graph, "checkpoint", "checkpoint_path", "restore", TF_INVALID_ARGUMENT, "Session must not be null"},
+    {session, nullptr, "checkpoint", "checkpoint_path", "restore", TF_INVALID_ARGUMENT, "Graph must not be null"},
+    {session, graph, nullptr, "checkpoint_path", "restore", TF_INVALID_ARGUMENT, "prefix must not be null"},
+    {session, graph, "checkpoint", nullptr, "restore", TF_INVALID_ARGUMENT, "names must not be null"},
+    {session, graph, "checkpoint", "checkpoint_path", nullptr, TF_INVALID_ARGUMENT, "names must not be null"},
+    {session, graph, "checkpoint", "missing_input", "missing_restore", TF_NOT_FOUND, "missing_input"},
+    {session, graph, "checkpoint", "checkpoint_path", "missing_restore", TF_NOT_FOUND, "missing_restore"},
+    {session, graph, "checkpoint", "checkpoint_path", "", TF_NOT_FOUND, "restore operation not found"},
+  };
+  for (const auto& invalid : cases) {
+    CAPTURE(invalid.message);
+    CHECK(tf_utils::RestoreCheckpoint(invalid.session, invalid.graph, invalid.prefix, invalid.input, invalid.restore, Reset(status)) == invalid.code);
+    CHECK(TF_GetCode(status) == invalid.code);
+    CHECK(MessageContains(status, invalid.message));
+  }
 
-  TF_SetStatus(status, TF_OK, "");
-  auto graph = TF_NewGraph();
-  SCOPE_EXIT{ TF_DeleteGraph(graph); };
-
-  auto session = tf_utils::CreateSession(graph, status);
-  SCOPE_EXIT{ tf_utils::DeleteSession(session); };
-  REQUIRE(TF_GetCode(status) == TF_OK);
-  REQUIRE(session != nullptr);
-
-  CHECK(tf_utils::RestoreCheckpoint(session, graph, nullptr, "input", "restore", status) == TF_INVALID_ARGUMENT);
-  CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
-
-  TF_SetStatus(status, TF_OK, "");
-  CHECK(tf_utils::RestoreCheckpoint(session, graph, "checkpoint", nullptr, "restore", status) == TF_INVALID_ARGUMENT);
-  CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
-
-  TF_SetStatus(status, TF_OK, "");
-  CHECK(tf_utils::RestoreCheckpoint(session, graph, "checkpoint", "missing_input", "missing_restore", status) == TF_NOT_FOUND);
-  CHECK(TF_GetCode(status) == TF_NOT_FOUND);
+  // The short overload must name the default operation it looked for.
+  CHECK(tf_utils::RestoreCheckpoint(session, graph, "checkpoint", Reset(status)) == TF_NOT_FOUND);
+  CHECK(MessageContains(status, "save/Const"));
 }
 
-TEST_CASE("RestoreCheckpoint runs restore target in caller-owned session") {
-  auto status = TF_NewStatus();
-  SCOPE_EXIT{ TF_DeleteStatus(status); };
-
-  auto graph = TF_NewGraph();
-  SCOPE_EXIT{ TF_DeleteGraph(graph); };
-
+TEST_CASE_FIXTURE(GraphFixture, "RestoreCheckpoint runs restore target in caller-owned session") {
   auto checkpoint_input = AddPlaceholder(graph, "checkpoint_path", TF_STRING, status);
-  REQUIRE(TF_GetCode(status) == TF_OK);
-  REQUIRE(checkpoint_input != nullptr);
-
   auto variable = AddStringVariable(graph, "restored_path", status);
-  REQUIRE(TF_GetCode(status) == TF_OK);
-  REQUIRE(variable != nullptr);
-
-  auto restore_target = AddStringAssign(graph, "custom_restore", TF_Output{variable, 0}, TF_Output{checkpoint_input, 0}, status);
-  REQUIRE(TF_GetCode(status) == TF_OK);
-  REQUIRE(restore_target != nullptr);
-
+  AddStringAssign(graph, "custom_restore", TF_Output{variable, 0}, TF_Output{checkpoint_input, 0}, status);
   auto read = AddReadStringVariable(graph, "read_path", TF_Output{variable, 0}, status);
-  REQUIRE(TF_GetCode(status) == TF_OK);
-  REQUIRE(read != nullptr);
+  StartSession();
 
-  auto session = tf_utils::CreateSession(graph, status);
-  SCOPE_EXIT{ tf_utils::DeleteSession(session); };
-  REQUIRE(TF_GetCode(status) == TF_OK);
-  REQUIRE(session != nullptr);
-
+  INFO(TF_Message(status));
   constexpr char prefix[] = "checkpoints/model-42";
-  CHECK(tf_utils::RestoreCheckpoint(session, graph, prefix, "checkpoint_path", "custom_restore", status) == TF_OK);
-  REQUIRE(TF_GetCode(status) == TF_OK);
+  REQUIRE(tf_utils::RestoreCheckpoint(session, graph, prefix, "checkpoint_path", "custom_restore", Reset(status, TF_INVALID_ARGUMENT)) == TF_OK);
+  CHECK(TF_GetCode(status) == TF_OK);
 
-  const std::vector<TF_Output> inputs = {};
-  const std::vector<TF_Tensor*> input_tensors = {};
   const std::vector<TF_Output> outputs = {TF_Output{read, 0}};
   std::vector<TF_Tensor*> output_tensors = {nullptr};
   SCOPE_EXIT{ tf_utils::DeleteTensors(output_tensors); };
 
-  CHECK(tf_utils::RunSession(session, inputs, input_tensors, outputs, output_tensors, status) == TF_OK);
-  REQUIRE(TF_GetCode(status) == TF_OK);
+  REQUIRE(tf_utils::RunSession(session, {}, {}, outputs, output_tensors, status) == TF_OK);
   REQUIRE(output_tensors[0] != nullptr);
   std::vector<std::string> strings_read;
   REQUIRE(tf_utils::GetStringTensorData(output_tensors[0], strings_read) == TF_OK);
   CHECK(strings_read == std::vector<std::string>{prefix});
 }
 
-TEST_CASE("RestoreCheckpoint preserves TensorFlow status on restore failure") {
-  auto status = TF_NewStatus();
-  SCOPE_EXIT{ TF_DeleteStatus(status); };
-
-  auto graph = TF_NewGraph();
-  SCOPE_EXIT{ TF_DeleteGraph(graph); };
-
+TEST_CASE_FIXTURE(GraphFixture, "RestoreCheckpoint preserves TensorFlow status on restore failure") {
   auto checkpoint_input = AddPlaceholder(graph, "checkpoint_path", TF_FLOAT, status);
-  REQUIRE(TF_GetCode(status) == TF_OK);
-  REQUIRE(checkpoint_input != nullptr);
+  AddIdentity(graph, "custom_restore", TF_Output{checkpoint_input, 0}, TF_FLOAT, status);
+  StartSession();
 
-  auto restore_target = AddIdentity(graph, "custom_restore", TF_Output{checkpoint_input, 0}, TF_FLOAT, status);
-  REQUIRE(TF_GetCode(status) == TF_OK);
-  REQUIRE(restore_target != nullptr);
-
-  auto session = tf_utils::CreateSession(graph, status);
-  SCOPE_EXIT{ tf_utils::DeleteSession(session); };
-  REQUIRE(TF_GetCode(status) == TF_OK);
-  REQUIRE(session != nullptr);
-
-  CHECK(tf_utils::RestoreCheckpoint(session, graph, "checkpoint-prefix", "checkpoint_path", "custom_restore", status) != TF_OK);
-  CHECK(TF_GetCode(status) != TF_OK);
+  // The string prefix reaches TF_SessionRun, which rejects it for the float placeholder.
+  const auto code = tf_utils::RestoreCheckpoint(session, graph, "checkpoint-prefix", "checkpoint_path", "custom_restore", Reset(status));
+  INFO(TF_Message(status));
+  CHECK(code == TF_INVALID_ARGUMENT);
+  CHECK(TF_GetCode(status) == code);
+  CHECK(MessageContains(status, "float"));
 }
 
-TEST_CASE("CreateSessionOptions helpers create usable TensorFlow session options") {
-  auto status = TF_NewStatus();
-  SCOPE_EXIT{ TF_DeleteStatus(status); };
-
-  auto graph = TF_NewGraph();
-  SCOPE_EXIT{ TF_DeleteGraph(graph); };
-
-  auto gpu_options = tf_utils::CreateSessionOptions(0.25, status);
-  SCOPE_EXIT{ tf_utils::DeleteSessionOptions(gpu_options); };
-  REQUIRE(gpu_options != nullptr);
-  REQUIRE(TF_GetCode(status) == TF_OK);
-
-  auto gpu_session = tf_utils::CreateSession(graph, status, gpu_options);
-  SCOPE_EXIT{ tf_utils::DeleteSession(gpu_session); };
-  REQUIRE(gpu_session != nullptr);
-  CHECK(TF_GetCode(status) == TF_OK);
-
-  auto thread_options = tf_utils::CreateSessionOptions(1, 2, status);
-  SCOPE_EXIT{ tf_utils::DeleteSessionOptions(thread_options); };
-  REQUIRE(thread_options != nullptr);
-  REQUIRE(TF_GetCode(status) == TF_OK);
-
-  auto high_thread_options = tf_utils::CreateSessionOptions(1024, 128, status);
-  SCOPE_EXIT{ tf_utils::DeleteSessionOptions(high_thread_options); };
-  REQUIRE(high_thread_options != nullptr);
-  REQUIRE(TF_GetCode(status) == TF_OK);
-
-  auto thread_session = tf_utils::CreateSession(graph, status, thread_options);
-  SCOPE_EXIT{ tf_utils::DeleteSession(thread_session); };
-  REQUIRE(thread_session != nullptr);
-  CHECK(TF_GetCode(status) == TF_OK);
-
-  auto high_thread_session = tf_utils::CreateSession(graph, status, high_thread_options);
-  SCOPE_EXIT{ tf_utils::DeleteSession(high_thread_session); };
-  REQUIRE(high_thread_session != nullptr);
-  CHECK(TF_GetCode(status) == TF_OK);
+TEST_CASE_FIXTURE(GraphFixture, "CreateSessionOptions helpers create usable TensorFlow session options") {
+  // Each case starts from a stale error: TF_SetConfig leaves status untouched on success, so the helper must clear it.
+  const auto check_usable = [&](const char* name, TF_SessionOptions* options) {
+    SCOPE_EXIT{ tf_utils::DeleteSessionOptions(options); };
+    CAPTURE(name);
+    INFO(TF_Message(status));
+    REQUIRE(options != nullptr);
+    CHECK(TF_GetCode(status) == TF_OK);
+    auto options_session = tf_utils::CreateSession(graph, status, options);
+    SCOPE_EXIT{ tf_utils::DeleteSession(options_session); };
+    CHECK(options_session != nullptr);
+  };
+  check_usable("gpu fraction 0.25", tf_utils::CreateSessionOptions(0.25, Reset(status, TF_INVALID_ARGUMENT)));
+  check_usable("gpu fraction 0.5", tf_utils::CreateSessionOptions(0.5, Reset(status, TF_INVALID_ARGUMENT)));
+  check_usable("threads 1, 2", tf_utils::CreateSessionOptions(1, 2, Reset(status, TF_INVALID_ARGUMENT)));
+  check_usable("threads 2, 2", tf_utils::CreateSessionOptions(2, 2, Reset(status, TF_INVALID_ARGUMENT)));
+  check_usable("threads 1024, 128", tf_utils::CreateSessionOptions(1024, 128, Reset(status, TF_INVALID_ARGUMENT)));
 
   auto owned_status_options = tf_utils::CreateSessionOptions(0, 0);
   SCOPE_EXIT{ tf_utils::DeleteSessionOptions(owned_status_options); };
-  REQUIRE(owned_status_options != nullptr);
+  CHECK(owned_status_options != nullptr);
+}
 
-  // TF_SetConfig leaves status untouched on success, so a stale error must not leak through.
-  TF_SetStatus(status, TF_INVALID_ARGUMENT, "previous error");
-  auto reused_status_gpu_options = tf_utils::CreateSessionOptions(0.5, status);
-  SCOPE_EXIT{ tf_utils::DeleteSessionOptions(reused_status_gpu_options); };
-  CHECK(reused_status_gpu_options != nullptr);
-  CHECK(TF_GetCode(status) == TF_OK);
+TEST_CASE("Session option helpers serialize the expected ConfigProto fields") {
+  // Reference bytes come from tensorflow.core.protobuf.config_pb2 in the configured wheel.
+  // GPUOptions{per_process_gpu_memory_fraction: 0.25, allow_growth: true}, allow_soft_placement: true.
+  const std::vector<std::uint8_t> gpu_config = {0x32, 0x0b, 0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xd0, 0x3f, 0x20, 0x01, 0x38, 0x01};
+  CHECK(tf_utils::detail::SerializeGpuMemoryConfig(0.25) == gpu_config);
 
-  TF_SetStatus(status, TF_INVALID_ARGUMENT, "previous error");
-  auto reused_status_thread_options = tf_utils::CreateSessionOptions(2, 2, status);
-  SCOPE_EXIT{ tf_utils::DeleteSessionOptions(reused_status_thread_options); };
-  CHECK(reused_status_thread_options != nullptr);
-  CHECK(TF_GetCode(status) == TF_OK);
+  // intra_op_parallelism_threads: 3, inter_op_parallelism_threads: 7.
+  const std::vector<std::uint8_t> thread_config = {0x10, 0x03, 0x28, 0x07};
+  CHECK(tf_utils::detail::SerializeThreadConfig(3, 7) == thread_config);
+
+  // Multi-byte varints: intra_op_parallelism_threads: 1024, inter_op_parallelism_threads: 128.
+  const std::vector<std::uint8_t> large_thread_config = {0x10, 0x80, 0x08, 0x28, 0x80, 0x01};
+  CHECK(tf_utils::detail::SerializeThreadConfig(1024, 128) == large_thread_config);
 }
 
 TEST_CASE("CreateSessionOptions rejects invalid gpu memory fractions") {
   auto status = TF_NewStatus();
   SCOPE_EXIT{ TF_DeleteStatus(status); };
 
-  CHECK(tf_utils::CreateSessionOptions(-0.01, status) == nullptr);
-  CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
-
-  TF_SetStatus(status, TF_OK, "");
-  CHECK(tf_utils::CreateSessionOptions(1.01, status) == nullptr);
-  CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
-
-  TF_SetStatus(status, TF_OK, "");
-  CHECK(tf_utils::CreateSessionOptions(std::numeric_limits<double>::infinity(), status) == nullptr);
-  CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
-
-  TF_SetStatus(status, TF_OK, "");
-  CHECK(tf_utils::CreateSessionOptions(std::numeric_limits<double>::quiet_NaN(), status) == nullptr);
-  CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
+  for (const double fraction : {-0.01, 1.01, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
+    CAPTURE(fraction);
+    CHECK(tf_utils::CreateSessionOptions(fraction, Reset(status)) == nullptr);
+    CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
+  }
 }
 
 TEST_CASE("CreateSessionOptions rejects negative thread counts") {
   auto status = TF_NewStatus();
   SCOPE_EXIT{ TF_DeleteStatus(status); };
 
-  CHECK(tf_utils::CreateSessionOptions(-1, 1, status) == nullptr);
-  CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
-
-  TF_SetStatus(status, TF_OK, "");
-  CHECK(tf_utils::CreateSessionOptions(1, -1, status) == nullptr);
-  CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
+  const struct {
+    std::int32_t intra;
+    std::int32_t inter;
+  } counts[] = {{-1, 1}, {1, -1}};
+  for (const auto& count : counts) {
+    CAPTURE(count.intra);
+    CAPTURE(count.inter);
+    CHECK(tf_utils::CreateSessionOptions(count.intra, count.inter, Reset(status)) == nullptr);
+    CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
+  }
 }
 
 TEST_CASE("AllocateTensor supports scalar tensors") {
@@ -666,46 +645,30 @@ TEST_CASE("AllocateTensor derives the byte size from type and shape") {
   CHECK(TF_TensorByteSize(tensor) == 4 * sizeof(float));
 }
 
-TEST_CASE("Public helpers reject dimensions and counts that do not fit TensorFlow C API int parameters") {
+TEST_CASE_FIXTURE(GraphFixture, "RunSession rejects counts that do not fit TensorFlow C API int parameters") {
+  StartSession();
+
+  // Element 0 of each one-element array is also invalid. Without the count check, RunSession would report
+  // that element instead, so the message identifies which check rejected the call.
   const auto too_many = static_cast<std::size_t>(std::numeric_limits<int>::max()) + 1;
-  const std::int64_t dim = 1;
-  const std::string_view string_value = "value";
-
-  CHECK(tf_utils::AllocateTensor(TF_FLOAT, &dim, too_many) == nullptr);
-  CHECK(tf_utils::CreateTensor(TF_FLOAT, &dim, too_many, nullptr, 0) == nullptr);
-  CHECK(tf_utils::CreateStringTensor(&dim, too_many, &string_value, 1) == nullptr);
-
-  auto status = TF_NewStatus();
-  SCOPE_EXIT{ TF_DeleteStatus(status); };
-
-  auto graph = TF_NewGraph();
-  SCOPE_EXIT{ TF_DeleteGraph(graph); };
-
-  auto session = tf_utils::CreateSession(graph, status);
-  SCOPE_EXIT{ tf_utils::DeleteSession(session); };
-  REQUIRE(TF_GetCode(status) == TF_OK);
-  REQUIRE(session != nullptr);
-
-  TF_Output input{nullptr, 0};
+  const TF_Output invalid{nullptr, 0};
   TF_Tensor* input_tensor = nullptr;
-  CHECK(tf_utils::RunSession(session, &input, &input_tensor, too_many, nullptr, nullptr, 0, status) == TF_INVALID_ARGUMENT);
-  CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
+  TF_Tensor* output_tensor = nullptr;
+  const TF_Operation* target = nullptr;
+
+  CHECK(tf_utils::RunSession(session, &invalid, &input_tensor, too_many, nullptr, nullptr, 0, Reset(status)) == TF_INVALID_ARGUMENT);
+  CHECK(MessageContains(status, "fit TensorFlow C API int"));
+  CHECK(tf_utils::RunSession(session, nullptr, nullptr, 0, &invalid, &output_tensor, too_many, Reset(status)) == TF_INVALID_ARGUMENT);
+  CHECK(MessageContains(status, "fit TensorFlow C API int"));
+  CHECK(tf_utils::RunSession(session, nullptr, nullptr, 0, nullptr, nullptr, 0, &target, too_many, Reset(status)) == TF_INVALID_ARGUMENT);
+  CHECK(MessageContains(status, "fit TensorFlow C API int"));
 }
 
-TEST_CASE("GetTensorShape handles unknown rank safely") {
-  auto status = TF_NewStatus();
-  SCOPE_EXIT{ TF_DeleteStatus(status); };
-
-  auto graph = TF_NewGraph();
-  SCOPE_EXIT{ TF_DeleteGraph(graph); };
-
+TEST_CASE_FIXTURE(GraphFixture, "GetTensorShape distinguishes unknown rank, partial shapes and scalars") {
   auto input = AddPlaceholder(graph, "unknown_rank_input", TF_FLOAT, status);
-  REQUIRE(TF_GetCode(status) == TF_OK);
-  REQUIRE(input != nullptr);
 
   std::optional<std::vector<std::int64_t>> shape = std::vector<std::int64_t>{99};
-  TF_SetStatus(status, TF_INVALID_ARGUMENT, "previous error");
-  CHECK(tf_utils::GetTensorShape(graph, TF_Output{input, 0}, shape, status) == TF_OK);
+  CHECK(tf_utils::GetTensorShape(graph, TF_Output{input, 0}, shape, Reset(status, TF_INVALID_ARGUMENT)) == TF_OK);
   CHECK(TF_GetCode(status) == TF_OK);
   CHECK_FALSE(shape.has_value());
 
@@ -715,17 +678,9 @@ TEST_CASE("GetTensorShape handles unknown rank safely") {
   CHECK(tf_utils::GetTensorShape(graph, TF_Output{input, 0}, shape) == TF_OK);
   REQUIRE(shape.has_value());
   CHECK(*shape == std::vector<std::int64_t>{-1, 3});
-  CHECK(tf_utils::GetTensorShape(graph, TF_Output{input, -1}, shape, status) == TF_INVALID_ARGUMENT);
-  CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
-  CHECK(*shape == std::vector<std::int64_t>{-1, 3});
-  CHECK(tf_utils::GetTensorShape(nullptr, TF_Output{input, 0}, shape) == TF_INVALID_ARGUMENT);
-  CHECK(tf_utils::GetTensorShape(graph, TF_Output{nullptr, 0}, shape, status) == TF_INVALID_ARGUMENT);
-  CHECK(*shape == std::vector<std::int64_t>{-1, 3});
 
   auto scalar = AddFloatConst(graph, "scalar", 1.0f, status);
-  REQUIRE(scalar != nullptr);
-  TF_SetStatus(status, TF_INVALID_ARGUMENT, "previous error");
-  CHECK(tf_utils::GetTensorShape(graph, TF_Output{scalar, 0}, shape, status) == TF_OK);
+  CHECK(tf_utils::GetTensorShape(graph, TF_Output{scalar, 0}, shape, Reset(status, TF_INVALID_ARGUMENT)) == TF_OK);
   CHECK(TF_GetCode(status) == TF_OK);
   REQUIRE(shape.has_value());
   CHECK(shape->empty());
@@ -736,6 +691,14 @@ TEST_CASE("Tensor creation rejects unsupported ranks and overflowing shapes") {
   CHECK(tf_utils::AllocateTensor(TF_FLOAT, excessive_rank) == nullptr);
   CHECK(tf_utils::CreateTensor(excessive_rank, std::vector<float>{1.0f}) == nullptr);
   CHECK(tf_utils::CreateStringTensor(excessive_rank, std::vector<std::string>{"value"}) == nullptr);
+
+  // Raw overloads must reject a rank beyond TensorFlow's limit (here also beyond int) before reading dims.
+  const auto too_many = static_cast<std::size_t>(std::numeric_limits<int>::max()) + 1;
+  const std::int64_t dim = 1;
+  const std::string_view string_value = "value";
+  CHECK(tf_utils::AllocateTensor(TF_FLOAT, &dim, too_many) == nullptr);
+  CHECK(tf_utils::CreateTensor(TF_FLOAT, &dim, too_many, nullptr, 0) == nullptr);
+  CHECK(tf_utils::CreateStringTensor(&dim, too_many, &string_value, 1) == nullptr);
 
   // The intermediate product fits size_t on 64-bit hosts, but not TensorFlow's int64_t.
   const auto max_dim = std::numeric_limits<std::int64_t>::max();
@@ -781,42 +744,46 @@ TEST_CASE("Tensor creation accepts maximum rank and zero-sized tensors") {
   CHECK(strings_read.empty());
 }
 
-TEST_CASE("GetTensorShape rejects invalid output indices") {
-  auto status = TF_NewStatus();
-  SCOPE_EXIT{ TF_DeleteStatus(status); };
-  auto graph = TF_NewGraph();
-  SCOPE_EXIT{ TF_DeleteGraph(graph); };
+TEST_CASE_FIXTURE(GraphFixture, "GetTensorShape rejects invalid graphs and outputs without changing the result") {
   auto value = AddFloatConst(graph, "value", 1.0f, status);
-  REQUIRE(value != nullptr);
   auto target = AddNoOp(graph, "target", status);
-  REQUIRE(target != nullptr);
-  std::optional<std::vector<std::int64_t>> shape;
-  CHECK(tf_utils::GetTensorShape(graph, TF_Output{value, -1}, shape, status) == TF_INVALID_ARGUMENT);
-  CHECK(tf_utils::GetTensorShape(graph, TF_Output{value, 1}, shape, status) == TF_INVALID_ARGUMENT);
-  CHECK(tf_utils::GetTensorShape(graph, TF_Output{target, 0}, shape, status) == TF_INVALID_ARGUMENT);
+
+  const struct {
+    const char* name;
+    TF_Graph* graph;
+    TF_Output output;
+  } cases[] = {
+    {"null graph", nullptr, {value, 0}},
+    {"null operation", graph, {nullptr, 0}},
+    {"negative index", graph, {value, -1}},
+    {"index past the outputs", graph, {value, 1}},
+    {"operation without outputs", graph, {target, 0}},
+  };
+  for (const auto& invalid : cases) {
+    CAPTURE(invalid.name);
+    std::optional<std::vector<std::int64_t>> shape = std::vector<std::int64_t>{7};
+    CHECK(tf_utils::GetTensorShape(invalid.graph, invalid.output, shape, Reset(status)) == TF_INVALID_ARGUMENT);
+    CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
+    REQUIRE(shape.has_value());
+    CHECK(*shape == std::vector<std::int64_t>{7});
+    CHECK(tf_utils::GetTensorShape(invalid.graph, invalid.output, shape) == TF_INVALID_ARGUMENT);
+  }
 }
 
-TEST_CASE("RunSession rejects invalid array elements and output indices") {
-  auto status = TF_NewStatus();
-  SCOPE_EXIT{ TF_DeleteStatus(status); };
-  auto graph = TF_NewGraph();
-  SCOPE_EXIT{ TF_DeleteGraph(graph); };
+TEST_CASE_FIXTURE(GraphFixture, "RunSession rejects invalid array elements and output indices") {
   auto input = AddPlaceholder(graph, "input", TF_FLOAT, status);
-  REQUIRE(input != nullptr);
   auto identity = AddIdentity(graph, "output", TF_Output{input, 0}, TF_FLOAT, status);
-  REQUIRE(identity != nullptr);
   auto target = AddNoOp(graph, "target", status);
-  REQUIRE(target != nullptr);
-  auto session = tf_utils::CreateSession(graph, status);
-  SCOPE_EXIT{ tf_utils::DeleteSession(session); };
-  REQUIRE(session != nullptr);
+  StartSession();
   auto tensor = tf_utils::CreateTensor({}, std::vector<float>{42.0f});
   SCOPE_EXIT{ tf_utils::DeleteTensor(tensor); };
   REQUIRE(tensor != nullptr);
 
   const std::vector<TF_Output> invalid_outputs = {{nullptr, 0}, {input, -1}, {input, 1}, {target, 0}};
-  for (const auto& invalid : invalid_outputs) {
-    CHECK(tf_utils::RunSession(session, &invalid, &tensor, 1, nullptr, nullptr, 0, status) == TF_INVALID_ARGUMENT);
+  for (std::size_t i = 0; i < invalid_outputs.size(); ++i) {
+    CAPTURE(i);
+    const auto& invalid = invalid_outputs[i];
+    CHECK(tf_utils::RunSession(session, &invalid, &tensor, 1, nullptr, nullptr, 0, Reset(status)) == TF_INVALID_ARGUMENT);
     CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
     TF_Tensor* output = nullptr;
     SCOPE_EXIT{ tf_utils::DeleteTensor(output); };
@@ -826,25 +793,24 @@ TEST_CASE("RunSession rejects invalid array elements and output indices") {
 
   const TF_Output valid = {input, 0};
   TF_Tensor* missing_tensor = nullptr;
-  CHECK(tf_utils::RunSession(session, &valid, &missing_tensor, 1, nullptr, nullptr, 0, status) == TF_INVALID_ARGUMENT);
+  CHECK(tf_utils::RunSession(session, &valid, &missing_tensor, 1, nullptr, nullptr, 0, Reset(status)) == TF_INVALID_ARGUMENT);
   CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
   const std::vector<const TF_Operation*> missing_target = {nullptr};
   std::vector<TF_Tensor*> no_outputs;
-  CHECK(tf_utils::RunSession(session, {}, {}, {}, no_outputs, missing_target, status) == TF_INVALID_ARGUMENT);
+  CHECK(tf_utils::RunSession(session, {}, {}, {}, no_outputs, missing_target, Reset(status)) == TF_INVALID_ARGUMENT);
   CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
 
   // The same session remains usable, and a successful call clears the error status.
   TF_Tensor* output = nullptr;
   SCOPE_EXIT{ tf_utils::DeleteTensor(output); };
   const TF_Output fetch = {identity, 0};
-  const auto code = tf_utils::RunSession(session, &valid, &tensor, 1, &fetch, &output, 1, status);
-  INFO(std::string(TF_Message(status)));
-  REQUIRE(code == TF_OK);
+  INFO(TF_Message(status));
+  REQUIRE(tf_utils::RunSession(session, &valid, &tensor, 1, &fetch, &output, 1, Reset(status, TF_INVALID_ARGUMENT)) == TF_OK);
   CHECK(TF_GetCode(status) == TF_OK);
   CheckTensorValues(output, std::vector<float>{42.0f});
 
   auto previous_output = output;
-  CHECK(tf_utils::RunSession(session, &valid, &tensor, 1, &fetch, &output, 1, status) == TF_INVALID_ARGUMENT);
+  CHECK(tf_utils::RunSession(session, &valid, &tensor, 1, &fetch, &output, 1, Reset(status)) == TF_INVALID_ARGUMENT);
   CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
   CHECK(output == previous_output);
   CheckTensorValues(output, std::vector<float>{42.0f});
@@ -855,117 +821,66 @@ TEST_CASE("RunSession rejects invalid array elements and output indices") {
 
   tf_utils::DeleteTensor(output);
   output = nullptr;
-  CHECK(tf_utils::RunSession(session, &valid, &tensor, 1, &fetch, &output, 1, status) == TF_OK);
+  REQUIRE(tf_utils::RunSession(session, &valid, &tensor, 1, &fetch, &output, 1, Reset(status, TF_INVALID_ARGUMENT)) == TF_OK);
   CHECK(TF_GetCode(status) == TF_OK);
   CheckTensorValues(output, std::vector<float>{42.0f});
 }
 
-TEST_CASE("RunSession rejects mismatched vector sizes before calling TensorFlow") {
-  auto status = TF_NewStatus();
-  SCOPE_EXIT{ TF_DeleteStatus(status); };
-
-  auto graph = TF_NewGraph();
-  SCOPE_EXIT{ TF_DeleteGraph(graph); };
-
+TEST_CASE_FIXTURE(GraphFixture, "RunSession rejects mismatched vector sizes before calling TensorFlow") {
   auto input = AddPlaceholder(graph, "input", TF_FLOAT, status);
-  REQUIRE(TF_GetCode(status) == TF_OK);
-  REQUIRE(input != nullptr);
-
   auto output = AddIdentity(graph, "output", TF_Output{input, 0}, TF_FLOAT, status);
-  REQUIRE(TF_GetCode(status) == TF_OK);
-  REQUIRE(output != nullptr);
+  StartSession();
 
-  auto session = tf_utils::CreateSession(graph, status);
-  SCOPE_EXIT{ tf_utils::DeleteSession(session); };
-  REQUIRE(TF_GetCode(status) == TF_OK);
-  REQUIRE(session != nullptr);
-
-  const std::vector<std::int64_t> dims = {1};
-  const std::vector<float> values = {42.0f};
-  auto input_tensor = tf_utils::CreateTensor(dims, values);
+  auto input_tensor = tf_utils::CreateTensor({1}, std::vector<float>{42.0f});
   SCOPE_EXIT{ tf_utils::DeleteTensor(input_tensor); };
   REQUIRE(input_tensor != nullptr);
 
   const std::vector<TF_Output> inputs = {TF_Output{input, 0}};
   const std::vector<TF_Output> outputs = {TF_Output{output, 0}};
-  std::vector<TF_Tensor*> input_tensors = {input_tensor};
+  const std::vector<TF_Tensor*> input_tensors = {input_tensor};
   std::vector<TF_Tensor*> output_tensors = {nullptr};
   SCOPE_EXIT{ tf_utils::DeleteTensors(output_tensors); };
 
-  std::vector<TF_Output> empty_inputs;
-  CHECK(tf_utils::RunSession(session, empty_inputs, input_tensors, outputs, output_tensors, status) == TF_INVALID_ARGUMENT);
+  CHECK(tf_utils::RunSession(session, {}, input_tensors, outputs, output_tensors, Reset(status)) == TF_INVALID_ARGUMENT);
   CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
 
-  TF_SetStatus(status, TF_OK, "");
   std::vector<TF_Tensor*> empty_outputs;
-  CHECK(tf_utils::RunSession(session, inputs, input_tensors, outputs, empty_outputs, status) == TF_INVALID_ARGUMENT);
+  CHECK(tf_utils::RunSession(session, inputs, input_tensors, outputs, empty_outputs, Reset(status)) == TF_INVALID_ARGUMENT);
   CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
 }
 
-TEST_CASE("RunSession raw overload accepts zero input count with null input arrays") {
-  auto status = TF_NewStatus();
-  SCOPE_EXIT{ TF_DeleteStatus(status); };
-
-  auto graph = TF_NewGraph();
-  SCOPE_EXIT{ TF_DeleteGraph(graph); };
-
+TEST_CASE_FIXTURE(GraphFixture, "RunSession raw overload accepts zero input count with null input arrays") {
   auto value = AddFloatConst(graph, "value", 42.0f, status);
-  REQUIRE(TF_GetCode(status) == TF_OK);
-  REQUIRE(value != nullptr);
-
-  auto session = tf_utils::CreateSession(graph, nullptr);
-  SCOPE_EXIT{ tf_utils::DeleteSession(session); };
+  session = tf_utils::CreateSession(graph, nullptr);
   REQUIRE(session != nullptr);
 
   const auto output = TF_Output{value, 0};
   TF_Tensor* output_tensor = nullptr;
   SCOPE_EXIT{ tf_utils::DeleteTensor(output_tensor); };
 
-  CHECK(tf_utils::RunSession(session, nullptr, nullptr, 0, &output, &output_tensor, 1, status) == TF_OK);
+  INFO(TF_Message(status));
+  REQUIRE(tf_utils::RunSession(session, nullptr, nullptr, 0, &output, &output_tensor, 1, Reset(status, TF_INVALID_ARGUMENT)) == TF_OK);
   CHECK(TF_GetCode(status) == TF_OK);
   REQUIRE(output_tensor != nullptr);
   CheckTensorValues(output_tensor, std::vector<float>{42.0f});
 }
 
-TEST_CASE("RunSession runs target operations through vector overload") {
-  auto status = TF_NewStatus();
-  SCOPE_EXIT{ TF_DeleteStatus(status); };
-
-  auto graph = TF_NewGraph();
-  SCOPE_EXIT{ TF_DeleteGraph(graph); };
-
+TEST_CASE_FIXTURE(GraphFixture, "RunSession runs target operations through vector overload") {
   auto target = AddNoOp(graph, "target_noop", status);
-  REQUIRE(TF_GetCode(status) == TF_OK);
-  REQUIRE(target != nullptr);
+  StartSession();
 
-  auto session = tf_utils::CreateSession(graph, status);
-  SCOPE_EXIT{ tf_utils::DeleteSession(session); };
-  REQUIRE(TF_GetCode(status) == TF_OK);
-  REQUIRE(session != nullptr);
-
-  const std::vector<TF_Output> inputs = {};
-  const std::vector<TF_Tensor*> input_tensors = {};
-  const std::vector<TF_Output> outputs = {};
-  std::vector<TF_Tensor*> output_tensors = {};
+  std::vector<TF_Tensor*> output_tensors;
   const std::vector<const TF_Operation*> targets = {target};
 
-  CHECK(tf_utils::RunSession(session, inputs, input_tensors, outputs, output_tensors, targets, status) == TF_OK);
+  INFO(TF_Message(status));
+  CHECK(tf_utils::RunSession(session, {}, {}, {}, output_tensors, targets, Reset(status, TF_INVALID_ARGUMENT)) == TF_OK);
   CHECK(TF_GetCode(status) == TF_OK);
 }
 
-TEST_CASE("RunSession target overload rejects missing target array") {
-  auto status = TF_NewStatus();
-  SCOPE_EXIT{ TF_DeleteStatus(status); };
+TEST_CASE_FIXTURE(GraphFixture, "RunSession target overload rejects missing target array") {
+  StartSession();
 
-  auto graph = TF_NewGraph();
-  SCOPE_EXIT{ TF_DeleteGraph(graph); };
-
-  auto session = tf_utils::CreateSession(graph, status);
-  SCOPE_EXIT{ tf_utils::DeleteSession(session); };
-  REQUIRE(TF_GetCode(status) == TF_OK);
-  REQUIRE(session != nullptr);
-
-  CHECK(tf_utils::RunSession(session, nullptr, nullptr, 0, nullptr, nullptr, 0, nullptr, 1, status) == TF_INVALID_ARGUMENT);
+  CHECK(tf_utils::RunSession(session, nullptr, nullptr, 0, nullptr, nullptr, 0, nullptr, 1, Reset(status)) == TF_INVALID_ARGUMENT);
   CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
 }
 
@@ -985,17 +900,17 @@ TEST_CASE("CreateStringTensor validates shape and round-trips embedded nulls") {
   auto status = TF_NewStatus();
   SCOPE_EXIT{ TF_DeleteStatus(status); };
   std::string element = "unchanged";
-  CHECK(tf_utils::GetStringTensorElement(tensor, strings.size(), element, status) == TF_INVALID_ARGUMENT);
+  CHECK(tf_utils::GetStringTensorElement(tensor, strings.size(), element, Reset(status)) == TF_INVALID_ARGUMENT);
   CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
   CHECK(element == "unchanged");
   CHECK(tf_utils::GetStringTensorElement(nullptr, 0, element) == TF_INVALID_ARGUMENT);
   CHECK(element == "unchanged");
-  CHECK(tf_utils::GetStringTensorElement(tensor, 1, element, status) == TF_OK);
+  CHECK(tf_utils::GetStringTensorElement(tensor, 1, element, Reset(status, TF_INVALID_ARGUMENT)) == TF_OK);
   CHECK(TF_GetCode(status) == TF_OK);
   CHECK(element == strings[1]);
 
   std::vector<std::string> result = {"unchanged"};
-  CHECK(tf_utils::GetStringTensorData(nullptr, result, status) == TF_INVALID_ARGUMENT);
+  CHECK(tf_utils::GetStringTensorData(nullptr, result, Reset(status)) == TF_INVALID_ARGUMENT);
   CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
   CHECK(result == std::vector<std::string>{"unchanged"});
   auto numeric = tf_utils::CreateTensor({}, std::vector<float>{1.0f});
@@ -1005,7 +920,7 @@ TEST_CASE("CreateStringTensor validates shape and round-trips embedded nulls") {
   CHECK(result == std::vector<std::string>{"unchanged"});
   CHECK(tf_utils::GetStringTensorElement(numeric, 0, element) == TF_INVALID_ARGUMENT);
   CHECK(element == strings[1]);
-  CHECK(tf_utils::GetStringTensorData(tensor, result, status) == TF_OK);
+  CHECK(tf_utils::GetStringTensorData(tensor, result, Reset(status, TF_INVALID_ARGUMENT)) == TF_OK);
   CHECK(TF_GetCode(status) == TF_OK);
   CHECK(result == strings);
 }
@@ -1018,8 +933,9 @@ TEST_CASE("Raw byte tensor helpers reject string tensor storage") {
   SCOPE_EXIT{ tf_utils::DeleteTensor(tensor); };
 
   REQUIRE(tensor != nullptr);
-  std::uintptr_t raw_value = 0;
-  CHECK_FALSE(tf_utils::SetTensorData(tensor, &raw_value, TF_TensorByteSize(tensor)));
+  // Size the source like the tensor buffer so a regression fails this check instead of reading past the source.
+  const std::vector<unsigned char> raw_bytes(TF_TensorByteSize(tensor));
+  CHECK_FALSE(tf_utils::SetTensorData(tensor, raw_bytes.data(), raw_bytes.size()));
   std::vector<std::string> strings_read;
   REQUIRE(tf_utils::GetStringTensorData(tensor, strings_read) == TF_OK);
   CHECK(strings_read == strings);
@@ -1042,20 +958,9 @@ TEST_CASE("CreateStringTensor supports scalar and empty strings") {
   auto status = TF_NewStatus();
   SCOPE_EXIT{ TF_DeleteStatus(status); };
   std::string element = "previous value";
-  TF_SetStatus(status, TF_INVALID_ARGUMENT, "previous error");
-  CHECK(tf_utils::GetStringTensorElement(scalar_tensor, 0, element, status) == TF_OK);
+  CHECK(tf_utils::GetStringTensorElement(scalar_tensor, 0, element, Reset(status, TF_INVALID_ARGUMENT)) == TF_OK);
   CHECK(TF_GetCode(status) == TF_OK);
   CHECK(element.empty());
-
-  auto empty = tf_utils::CreateStringTensor({0}, std::vector<std::string>{});
-  SCOPE_EXIT{ tf_utils::DeleteTensor(empty); };
-  REQUIRE(empty != nullptr);
-  CHECK(tf_utils::GetStringTensorElement(empty, 0, element, status) == TF_INVALID_ARGUMENT);
-  CHECK(TF_GetCode(status) == TF_INVALID_ARGUMENT);
-  std::vector<std::string> result = {"previous value"};
-  CHECK(tf_utils::GetStringTensorData(empty, result, status) == TF_OK);
-  CHECK(TF_GetCode(status) == TF_OK);
-  CHECK(result.empty());
 
   const std::vector<std::int64_t> dims = {3};
   const std::vector<std::string> strings = {"", "middle", ""};
@@ -1069,25 +974,10 @@ TEST_CASE("CreateStringTensor supports scalar and empty strings") {
   CHECK(strings_read == strings);
 }
 
-TEST_CASE("TF_STRING tensor round-trips through TensorFlow SessionRun") {
-  auto status = TF_NewStatus();
-  SCOPE_EXIT{ TF_DeleteStatus(status); };
-
-  auto graph = TF_NewGraph();
-  SCOPE_EXIT{ TF_DeleteGraph(graph); };
-
+TEST_CASE_FIXTURE(GraphFixture, "TF_STRING tensor round-trips through TensorFlow SessionRun") {
   auto input = AddPlaceholder(graph, "input", TF_STRING, status);
-  REQUIRE(TF_GetCode(status) == TF_OK);
-  REQUIRE(input != nullptr);
-
   auto output = AddIdentity(graph, "output", TF_Output{input, 0}, TF_STRING, status);
-  REQUIRE(TF_GetCode(status) == TF_OK);
-  REQUIRE(output != nullptr);
-
-  auto session = tf_utils::CreateSession(graph, status);
-  SCOPE_EXIT{ tf_utils::DeleteSession(session); };
-  REQUIRE(TF_GetCode(status) == TF_OK);
-  REQUIRE(session != nullptr);
+  StartSession();
 
   const std::vector<std::int64_t> dims = {2, 2};
   const std::vector<std::string> strings = {"hello", std::string(100, 'x'), "", std::string("a\0b", 3)};
@@ -1101,18 +991,18 @@ TEST_CASE("TF_STRING tensor round-trips through TensorFlow SessionRun") {
   std::vector<TF_Tensor*> output_tensors = {nullptr};
   SCOPE_EXIT{ tf_utils::DeleteTensors(output_tensors); };
 
-  CHECK(tf_utils::RunSession(session, inputs, input_tensors, outputs, output_tensors, status) == TF_OK);
-  REQUIRE(TF_GetCode(status) == TF_OK);
+  INFO(TF_Message(status));
+  REQUIRE(tf_utils::RunSession(session, inputs, input_tensors, outputs, output_tensors, status) == TF_OK);
   REQUIRE(output_tensors[0] != nullptr);
   CHECK(TF_TensorType(output_tensors[0]) == TF_STRING);
   // SessionRun outputs must remain usable after the caller releases the inputs.
-  tf_utils::DeleteTensor(input_tensors[0]);
-  input_tensors[0] = nullptr;
+  tf_utils::DeleteTensors(input_tensors);
   CHECK(TF_NumDims(output_tensors[0]) == static_cast<int>(dims.size()));
   CHECK(TF_Dim(output_tensors[0], 0) == dims[0]);
   CHECK(TF_Dim(output_tensors[0], 1) == dims[1]);
 
   for (std::size_t i = 0; i < strings.size(); ++i) {
+    CAPTURE(i);
     std::string element;
     REQUIRE(tf_utils::GetStringTensorElement(output_tensors[0], i, element, status) == TF_OK);
     CHECK(element == strings[i]);
