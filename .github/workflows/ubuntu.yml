@@ -37,10 +37,18 @@ jobs:
     - uses: actions/cache@v4
       with:
         path: build/_deps/tensorflow/python
-        key: ${{ runner.os }}-${{ runner.arch }}-python-3.12-tensorflow-2.21.0
+        key: ${{ runner.os }}-${{ runner.arch }}-python-3.12-tensorflow-${{ hashFiles('CMakeLists.txt') }}
+
+    - name: Install OpenCV
+      if: matrix.compiler.cc == 'gcc-14' && matrix.build_type == 'Release'
+      run: sudo apt-get update && sudo apt-get install -y libopencv-dev
 
     - name: Configure
       run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+
+    - name: Check OpenCV example registration
+      if: matrix.compiler.cc == 'gcc-14' && matrix.build_type == 'Release'
+      run: ctest --test-dir build -N | grep -F "opencv_image_file_example.t"
 
     - name: Build
       run: cmake --build build --parallel "$(nproc)"
@@ -82,7 +90,7 @@ jobs:
     - uses: actions/cache@v4
       with:
         path: build-sanitizers/_deps/tensorflow/python
-        key: ${{ runner.os }}-${{ runner.arch }}-python-3.12-tensorflow-2.21.0-sanitizers
+        key: ${{ runner.os }}-${{ runner.arch }}-python-3.12-tensorflow-${{ hashFiles('CMakeLists.txt') }}-sanitizers
 
     - name: Build and test with ASan/UBSan
       env:

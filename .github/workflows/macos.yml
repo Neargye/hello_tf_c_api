@@ -31,7 +31,7 @@ jobs:
     - uses: actions/cache@v4
       with:
         path: build/_deps/tensorflow/python
-        key: ${{ runner.os }}-${{ runner.arch }}-python-3.12-tensorflow-2.21.0
+        key: ${{ runner.os }}-${{ runner.arch }}-python-3.12-tensorflow-${{ hashFiles('CMakeLists.txt') }}
 
     - name: Configure
       run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}

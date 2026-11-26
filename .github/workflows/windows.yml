@@ -12,8 +12,12 @@ jobs:
       matrix:
         os: [windows-2022, windows-2025]
         config: [Release, Debug]
+        python: ["3.12"]
+        # Also check the wheel fetch and DLL staging for another supported Python version.
+        include:
+        - { os: windows-2025, config: Release, python: "3.13" }
 
-    name: "${{ matrix.os }} / x64 / ${{ matrix.config }}"
+    name: "${{ matrix.os }} / x64 / ${{ matrix.config }} / Python ${{ matrix.python }}"
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -21,7 +25,7 @@ jobs:
 
     - uses: actions/setup-python@v5
       with:
-        python-version: "3.12"
+        python-version: ${{ matrix.python }}
 
     - name: Python tooling smoke
       run: |
@@ -31,7 +35,7 @@ jobs:
     - uses: actions/cache@v4
       with:
         path: build/_deps/tensorflow/python
-        key: ${{ runner.os }}-${{ runner.arch }}-python-3.12-tensorflow-2.21.0
+        key: ${{ runner.os }}-${{ runner.arch }}-python-${{ matrix.python }}-tensorflow-${{ hashFiles('CMakeLists.txt') }}
 
     - name: Configure
       run: |
