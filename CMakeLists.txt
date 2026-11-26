@@ -15,18 +15,13 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 if(MSVC)
-    add_compile_options(/W4 /WX)
-    if(NOT CMAKE_CXX_COMPILER_VERSION VERSION_LESS 19.11)
-        add_compile_options(/permissive-)
-    endif()
+    add_compile_options(/W4 /WX /permissive-)
 elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    set(CMAKE_VERBOSE_MAKEFILE ON)
     add_compile_options(-Wall -Wextra -pedantic-errors -Werror)
 endif()
 add_compile_definitions(SCOPE_GUARD_NO_THROW_ACTION)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-set(TENSORFLOW_PYTHON_EXECUTABLE "${Python3_EXECUTABLE}")
 
 get_filename_component(HELLO_TF_DEFAULT_TENSORFLOW_ROOT_ABS "${HELLO_TF_DEFAULT_TENSORFLOW_ROOT}" ABSOLUTE)
 get_filename_component(TENSORFLOW_ROOT_ABS "${TENSORFLOW_ROOT}" ABSOLUTE)
@@ -37,39 +32,47 @@ endif()
 
 set(TENSORFLOW_INCLUDE_DIR "${TENSORFLOW_PACKAGE_DIR}/include")
 set(TENSORFLOW_C_API_HEADER "${TENSORFLOW_INCLUDE_DIR}/tensorflow/c/c_api.h")
-set(TENSORFLOW_VERSION_STAMP "${TENSORFLOW_PIP_TARGET}/.tensorflow-${TENSORFLOW_VERSION}")
+# Wheels are built per Python version; on Windows they link pythonXY.dll.
+set(TENSORFLOW_VERSION_STAMP "${TENSORFLOW_PIP_TARGET}/.tensorflow-${TENSORFLOW_VERSION}-cp${Python3_VERSION_MAJOR}${Python3_VERSION_MINOR}")
 
 function(hello_tf_fetch_tensorflow_wheel)
     if(NOT HELLO_TF_FETCH_TENSORFLOW)
-        message(FATAL_ERROR "TensorFlow ${TENSORFLOW_VERSION} not found at ${TENSORFLOW_PIP_TARGET}. Configure with -DHELLO_TF_FETCH_TENSORFLOW=ON or provide -DTENSORFLOW_ROOT=<path>.")
+        message(FATAL_ERROR "TensorFlow ${TENSORFLOW_VERSION} for Python ${Python3_VERSION_MAJOR}.${Python3_VERSION_MINOR} not found at ${TENSORFLOW_PIP_TARGET}. Configure with -DHELLO_TF_FETCH_TENSORFLOW=ON or provide -DTENSORFLOW_ROOT=<path>.")
     endif()
 
     if(NOT HELLO_TF_TENSORFLOW_ROOT_IS_BUILD_CACHE)
         message(FATAL_ERROR "Refusing to overwrite external TENSORFLOW_ROOT=${TENSORFLOW_ROOT}. Provide a valid TensorFlow extraction or use the default build-local TENSORFLOW_ROOT for auto-fetch.")
     endif()
 
-    file(REMOVE_RECURSE "${TENSORFLOW_PIP_TARGET}")
-    file(MAKE_DIRECTORY "${TENSORFLOW_PIP_TARGET}")
+    # Download next to the cache and replace the cache only after the download succeeds.
+    set(download_dir "${TENSORFLOW_ROOT}/python-download")
+    file(REMOVE_RECURSE "${download_dir}")
+    file(MAKE_DIRECTORY "${download_dir}")
 
     execute_process(
         COMMAND
-            "${TENSORFLOW_PYTHON_EXECUTABLE}" -m pip install
+            "${Python3_EXECUTABLE}" -m pip install
             --disable-pip-version-check
             --no-cache-dir
             --only-binary=:all:
             --no-deps
-            --target "${TENSORFLOW_PIP_TARGET}"
+            --target "${download_dir}"
             "tensorflow==${TENSORFLOW_VERSION}"
         RESULT_VARIABLE tensorflow_fetch_result
     )
     if(NOT tensorflow_fetch_result EQUAL 0)
-        message(FATAL_ERROR "Failed to fetch TensorFlow ${TENSORFLOW_VERSION} wheel into ${TENSORFLOW_PIP_TARGET}")
+        file(REMOVE_RECURSE "${download_dir}")
+        message(FATAL_ERROR "Failed to fetch the TensorFlow ${TENSORFLOW_VERSION} wheel for Python ${Python3_VERSION} (${Python3_EXECUTABLE}); see the pip output above. "
+            "If pip found no matching distribution, configure with -DPython3_EXECUTABLE=<python> for a Python version that TensorFlow ${TENSORFLOW_VERSION} publishes wheels for.")
     endif()
 
-    if(NOT EXISTS "${TENSORFLOW_C_API_HEADER}")
-        message(FATAL_ERROR "TensorFlow ${TENSORFLOW_VERSION} wheel fetched, but C API header was not found in ${TENSORFLOW_INCLUDE_DIR}")
+    if(NOT EXISTS "${download_dir}/tensorflow/include/tensorflow/c/c_api.h")
+        file(REMOVE_RECURSE "${download_dir}")
+        message(FATAL_ERROR "TensorFlow ${TENSORFLOW_VERSION} wheel fetched, but its C API header is missing")
     endif()
 
+    file(REMOVE_RECURSE "${TENSORFLOW_PIP_TARGET}")
+    file(RENAME "${download_dir}" "${TENSORFLOW_PIP_TARGET}")
     file(WRITE "${TENSORFLOW_VERSION_STAMP}" "${TENSORFLOW_VERSION}\n")
 endfunction()
 
@@ -178,56 +181,35 @@ function(hello_tf_find_tensorflow_libraries)
         )
     endif()
 
+    # Name the first missing library, or leave it empty when everything was found.
+    set(missing "")
+    if(NOT TENSORFLOW_LIBRARY)
+        set(missing "TensorFlow native library")
+    elseif(WIN32 AND NOT TENSORFLOW_RUNTIME_LIBRARY)
+        set(missing "TensorFlow runtime DLL")
+    elseif(WIN32 AND TENSORFLOW_FRAMEWORK_LIBRARY AND NOT TENSORFLOW_FRAMEWORK_RUNTIME_LIBRARY)
+        set(missing "TensorFlow framework runtime DLL")
+    endif()
+
     set(TENSORFLOW_LIBRARY "${TENSORFLOW_LIBRARY}" PARENT_SCOPE)
     set(TENSORFLOW_FRAMEWORK_LIBRARY "${TENSORFLOW_FRAMEWORK_LIBRARY}" PARENT_SCOPE)
     set(TENSORFLOW_RUNTIME_LIBRARY "${TENSORFLOW_RUNTIME_LIBRARY}" PARENT_SCOPE)
     set(TENSORFLOW_FRAMEWORK_RUNTIME_LIBRARY "${TENSORFLOW_FRAMEWORK_RUNTIME_LIBRARY}" PARENT_SCOPE)
-endfunction()
-
-function(hello_tf_tensorflow_libraries_complete result)
-    set(complete ON)
-    if(NOT TENSORFLOW_LIBRARY)
-        set(complete OFF)
-    endif()
-    if(WIN32)
-        if(NOT TENSORFLOW_RUNTIME_LIBRARY)
-            set(complete OFF)
-        endif()
-        if(TENSORFLOW_FRAMEWORK_LIBRARY AND NOT TENSORFLOW_FRAMEWORK_RUNTIME_LIBRARY)
-            set(complete OFF)
-        endif()
-    endif()
-
-    set(${result} ${complete} PARENT_SCOPE)
+    set(TENSORFLOW_MISSING_LIBRARY "${missing}" PARENT_SCOPE)
 endfunction()
 
 hello_tf_find_tensorflow_libraries()
-hello_tf_tensorflow_libraries_complete(HELLO_TF_TENSORFLOW_LIBRARIES_COMPLETE)
-if(NOT HELLO_TF_TENSORFLOW_LIBRARIES_COMPLETE AND HELLO_TF_TENSORFLOW_ROOT_IS_BUILD_CACHE AND HELLO_TF_FETCH_TENSORFLOW)
+if(TENSORFLOW_MISSING_LIBRARY AND HELLO_TF_TENSORFLOW_ROOT_IS_BUILD_CACHE AND HELLO_TF_FETCH_TENSORFLOW)
     message(STATUS "TensorFlow cache is missing native libraries; refreshing build-local cache")
     hello_tf_fetch_tensorflow_wheel()
     hello_tf_find_tensorflow_libraries()
-    hello_tf_tensorflow_libraries_complete(HELLO_TF_TENSORFLOW_LIBRARIES_COMPLETE)
 endif()
-
-if(NOT TENSORFLOW_LIBRARY)
-    message(FATAL_ERROR "TensorFlow native library not found in ${TENSORFLOW_LIBRARY_DIRS}")
+if(TENSORFLOW_MISSING_LIBRARY)
+    message(FATAL_ERROR "${TENSORFLOW_MISSING_LIBRARY} not found in ${TENSORFLOW_LIBRARY_DIRS}")
 endif()
-if(WIN32 AND NOT TENSORFLOW_RUNTIME_LIBRARY)
-    message(FATAL_ERROR "TensorFlow runtime DLL not found in ${TENSORFLOW_LIBRARY_DIRS}")
-endif()
-if(WIN32 AND TENSORFLOW_FRAMEWORK_LIBRARY AND NOT TENSORFLOW_FRAMEWORK_RUNTIME_LIBRARY)
-    message(FATAL_ERROR "TensorFlow framework runtime DLL not found in ${TENSORFLOW_LIBRARY_DIRS}")
-endif()
-
-set(TENSORFLOW_LINK_LIBRARIES "${TENSORFLOW_LIBRARY}")
-if(TENSORFLOW_FRAMEWORK_LIBRARY AND NOT TENSORFLOW_FRAMEWORK_LIBRARY STREQUAL TENSORFLOW_LIBRARY)
-    list(APPEND TENSORFLOW_LINK_LIBRARIES "${TENSORFLOW_FRAMEWORK_LIBRARY}")
-endif()
-list(REMOVE_DUPLICATES TENSORFLOW_LINK_LIBRARIES)
 
 message(STATUS "TensorFlow include dir: ${TENSORFLOW_INCLUDE_DIR}")
-message(STATUS "TensorFlow link libraries: ${TENSORFLOW_LINK_LIBRARIES}")
+message(STATUS "TensorFlow link libraries: ${TENSORFLOW_LIBRARY} ${TENSORFLOW_FRAMEWORK_LIBRARY}")
 
 get_filename_component(TENSORFLOW_LIBRARY_DIR "${TENSORFLOW_LIBRARY}" DIRECTORY)
 set(CMAKE_BUILD_RPATH "${TENSORFLOW_LIBRARY_DIR}")
@@ -236,17 +218,15 @@ add_library(tensorflow SHARED IMPORTED GLOBAL)
 set_target_properties(tensorflow PROPERTIES
     INTERFACE_INCLUDE_DIRECTORIES "${TENSORFLOW_INCLUDE_DIR}"
 )
+if(TENSORFLOW_FRAMEWORK_LIBRARY)
+    set_property(TARGET tensorflow APPEND PROPERTY INTERFACE_LINK_LIBRARIES "${TENSORFLOW_FRAMEWORK_LIBRARY}")
+endif()
 
 if(WIN32)
-    set_target_properties(tensorflow PROPERTIES IMPORTED_IMPLIB "${TENSORFLOW_LIBRARY}")
-    if(TENSORFLOW_FRAMEWORK_LIBRARY)
-        set_property(TARGET tensorflow APPEND PROPERTY INTERFACE_LINK_LIBRARIES "${TENSORFLOW_FRAMEWORK_LIBRARY}")
-    endif()
-    if(TENSORFLOW_RUNTIME_LIBRARY)
-        set_target_properties(tensorflow PROPERTIES IMPORTED_LOCATION "${TENSORFLOW_RUNTIME_LIBRARY}")
-    else()
-        message(FATAL_ERROR "TensorFlow runtime DLL not found in ${TENSORFLOW_LIBRARY_DIRS}")
-    endif()
+    set_target_properties(tensorflow PROPERTIES
+        IMPORTED_IMPLIB "${TENSORFLOW_LIBRARY}"
+        IMPORTED_LOCATION "${TENSORFLOW_RUNTIME_LIBRARY}"
+    )
     set(TENSORFLOW_RUNTIME_LIBRARIES "${TENSORFLOW_RUNTIME_LIBRARY}")
     if(TENSORFLOW_FRAMEWORK_RUNTIME_LIBRARY)
         list(APPEND TENSORFLOW_RUNTIME_LIBRARIES "${TENSORFLOW_FRAMEWORK_RUNTIME_LIBRARY}")
@@ -270,22 +250,16 @@ if(WIN32)
         COMMAND_ERROR_IS_FATAL ANY
     )
     list(APPEND TENSORFLOW_RUNTIME_LIBRARIES ${python_runtime_dlls})
-else()
-    set_target_properties(tensorflow PROPERTIES IMPORTED_LOCATION "${TENSORFLOW_LIBRARY}")
-    if(TENSORFLOW_FRAMEWORK_LIBRARY AND NOT TENSORFLOW_FRAMEWORK_LIBRARY STREQUAL TENSORFLOW_LIBRARY)
-        set_property(TARGET tensorflow APPEND PROPERTY INTERFACE_LINK_LIBRARIES "${TENSORFLOW_FRAMEWORK_LIBRARY}")
-    endif()
-endif()
 
-if(WIN32)
     add_custom_target(tensorflow_runtime
         COMMAND "${CMAKE_COMMAND}"
             "-Druntime_dirs=$<TARGET_GENEX_EVAL:tensorflow_runtime,$<TARGET_PROPERTY:tensorflow_runtime,HELLO_TF_RUNTIME_DIRS>>"
-            "-Dlibrary_dir=$<TARGET_FILE_DIR:hello_tf_utils>"
             "-Druntime_libraries=${TENSORFLOW_RUNTIME_LIBRARIES}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/copy_tensorflow_runtime.cmake"
         VERBATIM
     )
+else()
+    set_target_properties(tensorflow PROPERTIES IMPORTED_LOCATION "${TENSORFLOW_LIBRARY}")
 endif()
 
 function(target_stage_tensorflow_runtime target)
@@ -306,30 +280,28 @@ function(target_include_scope_guard target)
     )
 endfunction()
 
+# Examples added by these functions are registered as tests in test/CMakeLists.txt.
 function(add_tf_example target)
     add_executable(${target} ${ARGN})
     target_include_scope_guard(${target})
     target_link_tensorflow(${target})
+    set_property(GLOBAL APPEND PROPERTY HELLO_TF_EXAMPLES ${target})
 endfunction()
 
-set(TF_UTILS_SOURCES src/tf_utils.cpp src/tf_utils.hpp)
-
-add_library(hello_tf_utils STATIC ${TF_UTILS_SOURCES})
+add_library(hello_tf_utils STATIC src/tf_utils.cpp src/tf_utils.hpp)
 target_include_directories(hello_tf_utils PUBLIC
     "${PROJECT_SOURCE_DIR}/src"
 )
 target_compile_features(hello_tf_utils PUBLIC cxx_std_17)
 target_include_scope_guard(hello_tf_utils)
 target_link_libraries(hello_tf_utils PUBLIC tensorflow)
-if(WIN32)
-    add_dependencies(hello_tf_utils tensorflow_runtime)
-endif()
 
 function(add_tf_utils_example target)
     add_executable(${target} ${ARGN})
     target_include_scope_guard(${target})
     target_link_libraries(${target} PRIVATE hello_tf_utils)
     target_stage_tensorflow_runtime(${target})
+    set_property(GLOBAL APPEND PROPERTY HELLO_TF_EXAMPLES ${target})
 endfunction()
 
 if(HELLO_TF_BUILD_EXAMPLES)
@@ -353,13 +325,18 @@ if(HELLO_TF_BUILD_EXAMPLES)
         add_tf_utils_example(opencv_image_file_example src/opencv_image_file_example.cpp)
         target_include_directories(opencv_image_file_example SYSTEM PRIVATE ${OpenCV_INCLUDE_DIRS})
         target_link_libraries(opencv_image_file_example PRIVATE ${OpenCV_LIBS})
-        set(HELLO_TF_HAS_OPENCV_IMAGE_FILE_EXAMPLE ON)
+        if(WIN32)
+            # Copy the OpenCV DLLs next to the example, as for TensorFlow.
+            foreach(opencv_library IN LISTS OpenCV_LIBS)
+                add_custom_command(TARGET opencv_image_file_example POST_BUILD
+                    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                        "$<TARGET_FILE:${opencv_library}>" "$<TARGET_FILE_DIR:opencv_image_file_example>"
+                )
+            endforeach()
+        endif()
     else()
         message(STATUS "OpenCV not found; skipping opencv_image_file_example")
-        set(HELLO_TF_HAS_OPENCV_IMAGE_FILE_EXAMPLE OFF)
     endif()
-else()
-    set(HELLO_TF_HAS_OPENCV_IMAGE_FILE_EXAMPLE OFF)
 endif()
 
 configure_file(models/graph.pb ${CMAKE_CURRENT_BINARY_DIR}/graph.pb COPYONLY)

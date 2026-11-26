@@ -15,61 +15,27 @@ add_test(NAME base.t COMMAND base.t)
 target_link_libraries(base.t PRIVATE hello_tf_utils)
 target_stage_tensorflow_runtime(base.t)
 
-if(TARGET hello_tf)
-  add_test(NAME hello_tf.t COMMAND hello_tf)
-endif()
+# Expected last lines for the bundled model. Patterns leave trailing digits free for floating-point differences.
+set(bundled_model_output [[Output values: -0\.409[0-9]*, -0\.302[0-9]*, 0\.015[0-9]*, 0\.690[0-9]*]])
+set(session_run_output "${bundled_model_output}")
+set(interface_output "${bundled_model_output}")
+set(batch_interface_output [[Output values 2: -0\.413[0-9]*, -0\.305[0-9]*, 0\.019[0-9]*, 0\.685[0-9]*]])
+set(repeated_inference_output [[Last output values: 0\.594[0-9]*, 1\.49[0-9]*, 0\.864[0-9]*, -0\.344[0-9]*]])
 
-if(TARGET session_run)
-  add_test(NAME session_run.t COMMAND session_run)
-endif()
-
-if(TARGET repeated_inference)
-  add_test(NAME repeated_inference.t COMMAND repeated_inference)
-endif()
-
-if(TARGET load_graph)
-  add_test(NAME load_graph.t COMMAND load_graph)
-endif()
-
-if(TARGET interface)
-  add_test(NAME interface.t COMMAND interface)
-endif()
-
-if(TARGET graph_info)
-  add_test(NAME graph_info.t COMMAND graph_info)
-endif()
-
-if(TARGET create_tensor)
-  add_test(NAME create_tensor.t COMMAND create_tensor)
-endif()
-
-if(TARGET create_string_tensor)
-  add_test(NAME create_string_tensor.t COMMAND create_string_tensor)
-endif()
-
-if(TARGET image_example)
-  add_test(NAME image_example.t COMMAND image_example)
-endif()
-
-if(TARGET target_operation)
-  add_test(NAME target_operation.t COMMAND target_operation)
-endif()
-
-if(HELLO_TF_HAS_OPENCV_IMAGE_FILE_EXAMPLE)
-  add_test(NAME opencv_image_file_example.t COMMAND opencv_image_file_example)
-endif()
-
-if(TARGET tensor_info)
-  add_test(NAME tensor_info.t COMMAND tensor_info)
-endif()
-
-if(TARGET allocate_tensor)
-  add_test(NAME allocate_tensor.t COMMAND allocate_tensor)
-endif()
-
-if(TARGET batch_interface)
-  add_test(NAME batch_interface.t COMMAND batch_interface)
-endif()
+# add_tf_example and add_tf_utils_example record every example that is built.
+get_property(examples GLOBAL PROPERTY HELLO_TF_EXAMPLES)
+foreach(example IN LISTS examples)
+  if(DEFINED ${example}_output)
+    # The script checks both the exit code and the output.
+    add_test(NAME ${example}.t
+      COMMAND "${CMAKE_COMMAND}"
+        "-Dexample=$<TARGET_FILE:${example}>"
+        "-Dexpected_output=${${example}_output}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/check_example.cmake")
+  else()
+    add_test(NAME ${example}.t COMMAND ${example})
+  endif()
+endforeach()
 
 get_property(hello_tf_tests DIRECTORY PROPERTY TESTS)
 set_tests_properties(${hello_tf_tests} PROPERTIES TIMEOUT 120)

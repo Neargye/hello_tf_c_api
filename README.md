@@ -7,7 +7,7 @@ TensorFlow C API examples for Windows, Linux, and macOS, with a small C++ helper
 ## Requirements
 
 - CMake 3.20 or newer and a C++17 compiler.
-- Python with pip; CI uses Python 3.12.
+- Python 3.10–3.13 with pip, the versions with TensorFlow 2.21.0 wheels; CI uses Python 3.12.
 - A 64-bit platform supported by the TensorFlow wheel.
 
 ## Build and test
@@ -33,7 +33,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-CMake downloads the TensorFlow 2.21.0 wheel into `build/_deps/tensorflow/python` and links its native libraries. On Windows, it also copies the runtime DLLs. You do not need to install TensorFlow into your Python environment to build the C++ examples.
+CMake downloads the TensorFlow 2.21.0 wheel into `build/_deps/tensorflow/python` and links its native libraries. On Windows, it also copies the runtime DLLs. It downloads the wheel again when `Python3_EXECUTABLE` changes to another Python version, and keeps the previous download if the new one fails. You do not need to install TensorFlow into your Python environment to build the C++ examples.
 
 The repository includes `models/graph.pb`. Run examples from the `build` directory so they can find its copy: `./Release/repeated_inference.exe` on Windows or `./repeated_inference` on Linux/macOS.
 
@@ -45,7 +45,7 @@ Pass these options to `cmake -S . -B build`:
 - `-DBUILD_TESTING=OFF`: skip tests.
 - `-DTENSORFLOW_ROOT=/path/to/tensorflow -DHELLO_TF_FETCH_TENSORFLOW=OFF`: use an existing wheel extraction. Headers must be under `<root>/python/tensorflow/include`, with native libraries under `<root>/python/tensorflow` or its `python` subdirectory. On Windows, set `Python3_EXECUTABLE` to a matching interpreter if the wheel requires a versioned Python DLL. CMake does not overwrite an external root.
 
-OpenCV is optional. CMake builds and tests the OpenCV example when it finds the library.
+OpenCV is optional. CMake builds and tests the OpenCV example when it finds the library, for example with `-DOpenCV_DIR=<opencv>/build` on Windows, and copies the OpenCV DLLs next to it.
 
 ## Examples
 
