@@ -50,7 +50,7 @@ OpenCV is optional. CMake builds and tests the OpenCV example when it finds the 
 ## Examples
 
 - [TensorFlow version](src/hello_tf.cpp), [load a graph](src/load_graph.cpp).
-- [Create a tensor](src/create_tensor.cpp), [allocate a tensor](src/allocate_tensor.cpp), [string tensors](src/create_string_tensor.cpp).
+- Two ways to create the same 2×2 float matrix: [give TensorFlow a buffer and a deallocator](src/create_tensor.cpp) or [write into TensorFlow-allocated storage](src/allocate_tensor.cpp). See also [string tensors](src/create_string_tensor.cpp).
 - [Run a session](src/session_run.cpp), [run a target operation](src/target_operation.cpp).
 - [Helper API](src/interface.cpp), [batch inference](src/batch_interface.cpp), [repeated inference](src/repeated_inference.cpp).
 - [Image tensors](src/image_example.cpp), [image files with OpenCV](src/opencv_image_file_example.cpp).
