@@ -50,6 +50,7 @@ jobs:
 
     - name: Generate and run example graph
       if: matrix.compiler.cc == 'gcc-14' && matrix.build_type == 'Release'
+      shell: bash
       run: |
         tensorflow_version=$(sed -n 's/^TENSORFLOW_VERSION:STRING=//p' build/CMakeCache.txt)
         python -m venv build/model-env
