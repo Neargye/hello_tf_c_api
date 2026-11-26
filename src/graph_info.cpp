@@ -27,12 +27,14 @@
 #include <optional>
 #include <vector>
 
+namespace {
+
 void PrintOpInputs(TF_Operation* op) {
   auto num_inputs = TF_OperationNumInputs(op);
 
   std::cout << "Number of inputs: " << num_inputs << std::endl;
 
-  for (auto i = 0; i < num_inputs; ++i) {
+  for (int i = 0; i < num_inputs; ++i) {
     auto input = TF_Input{op, i};
     auto type = TF_OperationInputType(input);
     std::cout << i << " type: " << tf_utils::DataTypeToString(type) << std::endl;
@@ -44,7 +46,7 @@ bool PrintOpOutputs(TF_Graph* graph, TF_Operation* op, TF_Status* status) {
 
   std::cout << "Number of outputs: " << num_outputs << std::endl;
 
-  for (auto i = 0; i < num_outputs; ++i) {
+  for (int i = 0; i < num_outputs; ++i) {
     auto output = TF_Output{op, i};
     auto type = TF_OperationOutputType(output);
     std::cout << i << " type: " << tf_utils::DataTypeToString(type);
@@ -92,6 +94,8 @@ bool PrintOps(TF_Graph* graph, TF_Status* status) {
   }
   return true;
 }
+
+} // namespace
 
 int main() {
   auto status = TF_NewStatus();

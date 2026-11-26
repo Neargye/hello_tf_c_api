@@ -20,7 +20,6 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE  OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-
 #include "tf_utils.hpp"
 #include <scope_guard.hpp>
 #include <algorithm>
@@ -136,7 +135,7 @@ TF_Tensor* CreateStringTensorImpl(const std::int64_t* dims, std::size_t num_dims
   }
 
   // Nothing between this allocation and TF_NewTensor throws, so every element is initialized before the hand-off.
-  std::unique_ptr<TF_TString[]> strings(new TF_TString[num_strings]);
+  auto strings = std::make_unique<TF_TString[]>(num_strings);
   for (std::size_t i = 0; i < num_strings; ++i) {
     const std::string_view str = get_string(i);
     TF_StringInit(&strings[i]);

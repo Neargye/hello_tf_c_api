@@ -34,7 +34,7 @@
 #include <memory>
 #include <vector>
 
-static bool deallocated = false;
+namespace {
 
 // TF_NewTensor uses a buffer in place only when it meets TF_TensorDefaultAlignment() (64 bytes on x86-64).
 // With weaker alignment, it copies the data and calls the deallocator immediately.
@@ -42,11 +42,14 @@ struct alignas(64) Matrix {
   float values[4];
 };
 
-static void DeallocateTensor(void* data, std::size_t, void*) {
+// TensorFlow passes deallocator_arg back unchanged; here it points to a flag in main.
+void DeallocateTensor(void* data, std::size_t, void* deallocator_arg) {
   delete static_cast<Matrix*>(data);
-  deallocated = true;
+  *static_cast<bool*>(deallocator_arg) = true;
   std::cout << "Deallocated tensor" << std::endl;
 }
+
+} // namespace
 
 int main() {
   const std::vector<std::int64_t> dims = {2, 2};
@@ -57,10 +60,11 @@ int main() {
   std::copy(vals.begin(), vals.end(), data->values);
 
   auto* buffer = data->values;
+  bool deallocated = false; // Outlives the tensor, which is deleted by the SCOPE_EXIT below.
   auto tensor = TF_NewTensor(TF_FLOAT,
-                            dims.data(), static_cast<int>(dims.size()),
-                            data.release(), data_size, // TensorFlow owns the buffer even on failure.
-                            DeallocateTensor, nullptr);
+                             dims.data(), static_cast<int>(dims.size()),
+                             data.release(), data_size, // TensorFlow owns the buffer even on failure.
+                             DeallocateTensor, &deallocated);
 
   if (tensor == nullptr) {
     std::cout << "Failed to create tensor" << std::endl;
